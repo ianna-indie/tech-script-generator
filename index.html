@@ -1391,7 +1391,7 @@ async function regenMusic(btn){
   }catch(e){ alert("Couldn't get music options: "+((e&&e.message)||"unknown error")); }
   render();
 }
-const envatoUrl=terms=>"https://elements.envato.com/audio/royalty-free-music/"+encodeURIComponent(String(terms||"").trim().toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,""));
+const envatoUrl=terms=>"https://app.envato.com/search?itemType=music&term="+encodeURIComponent(String(terms||"").trim().toLowerCase().replace(/[^a-z0-9]+/g," ").trim());
 let findingTracks=false, trackMsg="";
 async function driveAudio(keywords){
   const seen=new Map(); const add=fs=>(fs||[]).forEach(f=>{ if(/^audio\//.test(f.mimeType||"")&&!seen.has(f.id)) seen.set(f.id,f); });
@@ -1442,36 +1442,89 @@ const musicCtx=()=>"PROJECT\n"+projectText()+"\n\nTRAILERS\n"+cuts().map(c=>cutL
 async function findEnvato(say){
   const ctx=musicCtx();
   say("Working out what to search for on Envato…");
-  const kw=await SAMPLE.json("Answer with valid JSON only.\n"+ctx+'\n\nGive 3 different Envato Elements music searches that match the music direction and the brief\'s tone. Each is 2-3 plain words: a genre or instrument plus a mood (e.g. "dark industrial trailer", "playful chiptune", "epic orchestral build"). No game names. Return ONLY JSON: {"envato":[{"terms":""}]}',{modelTier:"quick",cache:false});
+  let kw={}; try{ kw=await SAMPLE.json("Answer with valid JSON only.\n"+ctx+'\n\nGive 3 different Envato Elements music searches that match the music direction and the brief\'s tone. Each is 2-3 plain words: a genre or instrument plus a mood (e.g. "dark industrial trailer", "playful chiptune", "epic orchestral build"). No game names. Return ONLY JSON: {"envato":[{"terms":""}]}',{modelTier:"quick",cache:false})||{}; }catch(e){ kw={}; }
+  // If the AI gave no searches, build them from the music direction's own words.
+  let terms=(Array.isArray(kw.envato)?kw.envato:[]).map(e=>String((e&&e.terms)||"").trim()).filter(Boolean).slice(0,3);
+  if(!terms.length){ const words=t=>String(t||"").toLowerCase().replace(/[^a-z ]+/g," ").split(/\s+/).filter(w=>w.length>3&&!["with","that","this","from","then","into","over","under","feel","feels","music","track","trailer"].includes(w)).slice(0,2).join(" ");
+    terms=[...new Set(S.music.map(m=>words(m.mood)||words(m.direction)).filter(Boolean).map(w=>w+" trailer"))].slice(0,3); ["cinematic trailer","epic build","upbeat game"].forEach(d=>{ if(terms.length<3&&!terms.includes(d)) terms.push(d); }); }
+  S.project.envatoTerms=terms.slice();
   const cands=[], seen=new Set(); let lastErr=null;
-  for(const e of (kw.envato||[]).slice(0,3)){ const q=String((e&&e.terms)||"").trim(); if(!q) continue; say('Searching Envato for "'+q+'"…');
+  for(const q of terms){ say('Searching Envato for "'+q+'"…');
     try{ (await envatoSearch(q)).slice(0,14).forEach(it=>{ if(!seen.has(it.url)){ seen.add(it.url); cands.push(Object.assign({q},it)); } }); }catch(err){ lastErr=err; } }
-  if(!cands.length) throw lastErr||new Error("Envato returned no tracks.");
+  if(!cands.length){   // the search couldn't be read: leave the searches as buttons, so a track can be picked and its link pasted
+    S.tracks=(S.tracks||[]).filter(t=>t.locked||t.source!=="Envato Elements");
+    terms.forEach(q=>S.tracks.push({id:uid(),source:"Envato Elements",name:"",url:"",search:q,searchUrl:envatoUrl(q),mood:"",energy:"",notes:"Open the search, pick a track, and paste its link here."}));
+    save(); const er=new Error(((lastErr&&lastErr.message)||"Envato returned no tracks").replace(/\.?$/,".")); er.links=terms.length; throw er; }
+  return rankEnvato(cands,say);
+}
+/* Listen to the candidates, have the AI pick the 3 best, and add them as tracks with their links and previews. */
+async function rankEnvato(cands,say){
+  const ctx=musicCtx();
   const row=(it,i,a)=>"E"+(i+1)+" | "+it.title+" | by "+it.author+" | "+(it.duration?tc(it.duration):"?")+" | "+(it.bpm?it.bpm+" bpm":"")+' | search "'+it.q+'"'+(a&&!a.skipped?" | dynamics "+a.range+" dB | energy curve "+(a.curve||[]).join(",")+" | biggest moment at "+tc(a.peakAt)+" | quiet intro "+a.intro+"s":"");
   let pool=cands;
   if(pool.length>8){ say("Shortlisting "+pool.length+" Envato tracks…");
-    const r=await SAMPLE.json("Answer with valid JSON only.\n"+ctx+"\n\nENVATO TRACKS\n"+pool.map((it,i)=>row(it,i)).join("\n")+'\n\nPick the 8 that best match the music direction by title, tempo and length (a trailer bed must be at least as long as the trailer). Return ONLY JSON: {"ids":["E1"]}',{modelTier:"quick",cache:false});
+    let r={}; try{ r=await SAMPLE.json("Answer with valid JSON only.\n"+ctx+"\n\nENVATO TRACKS\n"+pool.map((it,i)=>row(it,i)).join("\n")+'\n\nPick the 8 that best match the music direction by title, tempo and length (a trailer bed must be at least as long as the trailer). Return ONLY JSON: {"ids":["E1"]}',{modelTier:"quick",cache:false})||{}; }catch(e){ r={}; }
     const keep=[...new Set((r.ids||[]).map(s=>Number(String(s).replace(/\D/g,""))-1))].map(i=>pool[i]).filter(Boolean); pool=(keep.length>=3?keep:pool).slice(0,8); }
   const meas=[]; for(let i=0;i<pool.length;i++){ say("Listening to Envato track "+(i+1)+"/"+pool.length+": "+pool[i].title); try{ meas.push(await analyzeAudio(await envatoBytes(pool[i].preview))); }catch(e){ meas.push({skipped:true}); } }
   say("Choosing the 3 best Envato tracks…");
-  const r=await SAMPLE.json("Answer with valid JSON only.\nYou are a trailer editor choosing music. Judge fit against the music direction, the brief's tone and the trailer lengths, using each track's title, tempo, length and measured energy curve and biggest moment. A good trailer bed builds, has a clear peak, and is long enough. Don't invent what a track sounds like beyond this data.\n"+ctx+"\n\nENVATO TRACKS\n"+pool.map((it,i)=>row(it,i,meas[i])).join("\n")+'\n\nPick exactly 3, best first, different from each other. startAt = where to start the track so its biggest moment lands near the end of the trailer. Return ONLY JSON: {"picks":[{"id":"E1","why":"one short sentence","mood":"2-3 words","energy":"low|medium|high","startAt":"0:00","fitsCut":"'+cuts().map(cutLabel).concat(cuts().length>1?["Both"]:[]).join("|")+'"}]}',{modelTier:"default",cache:false});
+  let r={}, unjudged=false; try{ r=await SAMPLE.json("Answer with valid JSON only.\nYou are a trailer editor choosing music. Judge fit against the music direction, the brief's tone and the trailer lengths, using each track's title, tempo, length and measured energy curve and biggest moment. A good trailer bed builds, has a clear peak, and is long enough. Don't invent what a track sounds like beyond this data.\n"+ctx+"\n\nENVATO TRACKS\n"+pool.map((it,i)=>row(it,i,meas[i])).join("\n")+'\n\nPick exactly 3, best first, different from each other. startAt = where to start the track so its biggest moment lands near the end of the trailer. Return ONLY JSON: {"picks":[{"id":"E1","why":"one short sentence","mood":"2-3 words","energy":"low|medium|high","startAt":"0:00","fitsCut":"'+cuts().map(cutLabel).concat(cuts().length>1?["Both"]:[]).join("|")+'"}]}',{modelTier:"default",cache:false})||{}; }catch(e){ r={}; unjudged=true; }
   const picks=[]; (r.picks||[]).forEach(p=>{ const i=Number(String(p.id).replace(/\D/g,""))-1; if(pool[i]&&picks.length<3&&!picks.some(x=>x.it===pool[i])) picks.push({p,it:pool[i],a:meas[i]}); });
   pool.forEach((it,i)=>{ if(picks.length<3&&!picks.some(x=>x.it===it)) picks.push({p:{},it,a:meas[i]}); });
   S.tracks=(S.tracks||[]).filter(t=>t.locked||t.source!=="Envato Elements");
   picks.forEach(({p,it,a},i)=>S.tracks.push({id:uid(),source:"Envato Elements",rank:i+1,name:it.title+(it.author?" — "+it.author:""),url:it.url,previewUrl:it.preview,search:it.q,mood:p.mood||"",energy:p.energy||"",startAt:p.startAt||"0:00",fitsCut:p.fitsCut||"",
     notes:[p.why,[it.bpm?it.bpm+" bpm":"",it.duration?tc(it.duration):"",a&&!a.skipped?"peak at "+tc(a.peakAt):""].filter(Boolean).join(" · "),"Envato preview (watermarked). License it on Envato before the edit."].filter(Boolean).join("\n")}));
-  save(); return picks.length;
+  save(); say.unjudged=unjudged; return picks.length;
+}
+/* Envato refuses searches from this site's server, so the editor's own browser does the search: a bookmark button on the Envato
+   results page copies the tracks on it, and they are pasted here. */
+const ENVATO_GRAB="javascript:%28async%20function%28%29%7Bvar%20D%3Ddocument%2C%20items%3D%5B%5D%2C%20seen%3D%7B%7D%2C%20html%3D%22%22%3Bvar%20say%3Dfunction%28t%2Cbtn%29%7B%20var%20o%3DD.getElementById%28%22iio-grab%22%29%3B%20if%28o%29%20o.remove%28%29%3B%20o%3DD.createElement%28%22div%22%29%3B%20o.id%3D%22iio-grab%22%3Bo.style.cssText%3D%22position%3Afixed%3Bz-index%3A2147483647%3Btop%3A16px%3Bright%3A16px%3Bmax-width%3A340px%3Bpadding%3A14px%2016px%3Bborder-radius%3A10px%3Bbackground%3A%231b1b3a%3Bcolor%3A%23fff%3Bfont%3A15px%2F1.4%20system-ui%2Csans-serif%3Bbox-shadow%3A0%206px%2024px%20rgba%280%2C0%2C0%2C.4%29%22%3Bo.textContent%3Dt%3B%20if%28btn%29%7B%20var%20b%3DD.createElement%28%22button%22%29%3B%20b.textContent%3Dbtn.label%3B%20b.style.cssText%3D%22display%3Ablock%3Bmargin-top%3A10px%3Bpadding%3A8px%2012px%3Bborder%3A0%3Bborder-radius%3A8px%3Bbackground%3A%23fff%3Bcolor%3A%231b1b3a%3Bfont%3Ainherit%3Bfont-weight%3A600%3Bcursor%3Apointer%22%3B%20b.onclick%3Dbtn.run%3B%20o.appendChild%28b%29%3B%20%7DD.body.appendChild%28o%29%3B%20if%28%21btn%29%20setTimeout%28function%28%29%7B%20o.remove%28%29%3B%20%7D%2C7000%29%3B%20%7D%3Bif%28%21%2F%28%5E%7C%5C.%29envato%5C.com%24%2F.test%28location.hostname%29%29%7B%20say%28%22Open%20an%20Envato%20music%20search%20first%2C%20then%20click%20this.%22%29%3B%20return%3B%20%7Dvar%20secs%3Dfunction%28t%29%7B%20var%20m%3DString%28t%7C%7C%22%22%29.match%28%2F%28%5Cd%2B%29%3A%28%5Cd%5Cd%29%28%3F%3A%3A%28%5Cd%5Cd%29%29%3F%2F%29%3B%20return%20m%3F%28m%5B3%5D%3Fm%5B1%5D%2A3600%2Bm%5B2%5D%2A60%2B%20%2Bm%5B3%5D%3Am%5B1%5D%2A60%2B%20%2Bm%5B2%5D%29%3Anull%3B%20%7D%3BD.querySelectorAll%28%27%5Bdata-testid%3D%22audio-card%22%5D%27%29.forEach%28function%28c%29%7B%20var%20a%3Dc.querySelector%28%27%5Bdata-testid%3D%22title-link%22%5D%27%29%2C%20s%3Dc.querySelector%28%27%5Bsrc%2A%3D%22.mp3%22%5D%27%29%2C%20au%3Dc.querySelector%28%27%5Bdata-testid%3D%22author-link%22%5D%27%29%2C%20bp%3Dc.querySelector%28%27%5Bdata-testid%3D%22audio-bpm%22%5D%27%29%2C%20tm%3Dc.querySelector%28%27%5Bdata-testid%3D%22time-display%22%5D%27%29%3Bif%28%21a%7C%7C%21s%7C%7Cseen%5Ba.href%5D%29%20return%3B%20seen%5Ba.href%5D%3D1%3Bitems.push%28%7Btitle%3Aa.getAttribute%28%22title%22%29%7C%7Ca.textContent.trim%28%29%2Cauthor%3Aau%3F%28%28au.getAttribute%28%22href%22%29%7C%7C%22%22%29.match%28%2F%5C%2Fuser%5C%2F%28%5B%5E%5C%2F%3F%5D%2B%29%2F%29%7C%7C%5B%5D%29%5B1%5D%7C%7Cau.textContent.trim%28%29%3A%22%22%2Curl%3Aa.href.split%28%22%3F%22%29%5B0%5D%2Cpreview%3As.getAttribute%28%22src%22%29.split%28%22%3F%22%29%5B0%5D%2Cduration%3Asecs%28tm%26%26tm.textContent%29%2Cbpm%3Abp%3F%2B%28%28bp.textContent.match%28%2F%5Cd%7B2%2C3%7D%2F%29%7C%7C%5B%5D%29%5B0%5D%7C%7C0%29%7C%7Cnull%3Anull%7D%29%3B%20%7D%29%3Bif%28%21items.length%29%7Btry%7B%20html%3Dawait%20%28await%20fetch%28location.href%2C%7Bcredentials%3A%22include%22%7D%29%29.text%28%29%3B%20%7Dcatch%28e%29%7B%7Dhtml%2B%3DD.documentElement.innerHTML%3BD.querySelectorAll%28%27a%5Bhref%2A%3D%22%2Fmusic%2F%22%5D%27%29.forEach%28function%28a%29%7B%20var%20m%3D%28a.getAttribute%28%22href%22%29%7C%7C%22%22%29.match%28%2F%5C%2Fmusic%5C%2F%28%5B0-9a-f-%5D%7B36%7D%29%2F%29%3B%20if%28%21m%7C%7Cseen%5Bm%5B1%5D%5D%29%20return%3B%20seen%5Bm%5B1%5D%5D%3D1%3Bvar%20c%3Da%2C%20t%3D%22%22%3B%20for%28var%20i%3D0%3Bi%3C9%26%26c%3Bi%2B%2B%29%7B%20t%3Dc.innerText%7C%7C%22%22%3B%20if%28%2F%5Cd%3A%5Cd%5Cd%2F.test%28t%29%29%20break%3B%20c%3Dc.parentElement%3B%20%7Dvar%20k%3Dhtml.indexOf%28m%5B1%5D%2B%27%5C%5C%22%27%29%2C%20seg%3Dk%3C0%3F%22%22%3Ahtml.slice%28k%2Ck%2B900%29%2C%20p%3D%28seg.match%28%2Fhttps%3A%5C%2F%5C%2Fpublic-assets%5C.content-platform%5C.envatousercontent%5C.com%5C%2F%5B0-9a-f%5C%2F-%5D%2B%5C.%28%3F%3Am4a%7Cmp3%29%2F%29%7C%7C%5B%5D%29%5B0%5D%7C%7C%22%22%2C%20b%3D%28t.match%28%2FBPM%5Cs%2A%28%5Cd%7B2%2C3%7D%29%2Fi%29%7C%7C%5B%5D%29%5B1%5D%3Bitems.push%28%7Btitle%3Aa.getAttribute%28%22data-analytics-item_title%22%29%7C%7C%28a.innerText%7C%7C%22%22%29.trim%28%29%2Cauthor%3Aa.getAttribute%28%22data-analytics-item_author%22%29%7C%7C%22%22%2Curl%3Alocation.origin%2B%22%2Fsearch%2Fmusic%2F%22%2Bm%5B1%5D%2Cpreview%3Ap%2Cduration%3Asecs%28t%29%2Cbpm%3Ab%3F%2Bb%3Anull%7D%29%3B%20%7D%29%3B%7Dif%28%21items.length%29%7B%20say%28%22No%20music%20tracks%20found%20on%20this%20page.%20Open%20an%20Envato%20music%20search%2C%20wait%20for%20the%20results%2C%20then%20click%20this%20again.%22%29%3B%20return%3B%20%7Dvar%20q%3D%22%22%3B%20try%7B%20q%3Dnew%20URLSearchParams%28location.search%29.get%28%22term%22%29%7C%7CdecodeURIComponent%28location.pathname.split%28%22%2F%22%29.pop%28%29%29.replace%28%2F-%2Fg%2C%22%20%22%29%3B%20%7Dcatch%28e%29%7B%7Dvar%20text%3DJSON.stringify%28%7BiioEnvato%3A1%2Cq%3Aq%2Citems%3Aitems.slice%280%2C60%29%7D%29%3Bvar%20copy%3Dfunction%28%29%7B%20var%20ok%3Dfalse%2C%20ta%3DD.createElement%28%22textarea%22%29%3B%20ta.value%3Dtext%3B%20ta.style.cssText%3D%22position%3Afixed%3Btop%3A0%3Bleft%3A0%3Bopacity%3A0%22%3B%20D.body.appendChild%28ta%29%3B%20ta.focus%28%29%3B%20ta.select%28%29%3B%20try%7B%20ok%3DD.execCommand%28%22copy%22%29%3B%20%7Dcatch%28e%29%7B%7D%20ta.remove%28%29%3B%20return%20ok%3B%20%7D%3Bvar%20done%3Dfunction%28%29%7B%20say%28items.length%2B%22%20tracks%20copied.%20Go%20back%20to%20the%20Tech%20Script%20tool%20and%20click%20Paste%20from%20Envato.%22%29%3B%20%7D%3Bif%28copy%28%29%29%20return%20done%28%29%3Btry%7B%20await%20navigator.clipboard.writeText%28text%29%3B%20return%20done%28%29%3B%20%7Dcatch%28e%29%7B%7Dsay%28items.length%2B%22%20tracks%20found.%22%2C%7Blabel%3A%22Copy%20them%22%2Crun%3Afunction%28%29%7B%20if%28copy%28%29%29%20done%28%29%3B%20else%20navigator.clipboard.writeText%28text%29.then%28done%2Cfunction%28%29%7B%20say%28%22Couldn%27t%20copy.%20Allow%20clipboard%20access%20for%20this%20page%20and%20try%20again.%22%29%3B%20%7D%29%3B%20%7D%7D%29%3B%7D%29%28%29%3B";
+let envatoPasted=[];
+function readEnvatoPaste(text){
+  let j; try{ j=JSON.parse(String(text||"").trim()); }catch(e){ return null; }
+  if(!j||!j.iioEnvato||!Array.isArray(j.items)) return null;
+  const q=String(j.q||"").slice(0,80), num=v=>typeof v==="number"&&isFinite(v)&&v>0?v:null;
+  return j.items.filter(x=>x&&typeof x==="object").map(x=>{ const url=String(x.url||""), pv=String(x.preview||"");
+    if(!/^https:\/\/(?:app|elements)\.envato\.com\/[^\s?#]+$/.test(url)) return null;
+    return {q,title:String(x.title||"").trim().slice(0,120),author:String(x.author||"").trim().slice(0,60),url,duration:num(x.duration),bpm:num(x.bpm),
+      preview:/^https:\/\/public-assets\.content-platform\.envatousercontent\.com\/[0-9a-f\/-]+\.(?:m4a|mp3)$/.test(pv)?pv.replace(/\.m4a$/,".mp3"):""}; }).filter(x=>x&&x.title);
+}
+async function pasteEnvato(text){
+  if(musicBusy) return;
+  const say=t=>{ trackMsg=t; const el=$("#trackMsg"); if(el) el.textContent=t; };
+  const items=readEnvatoPaste(text);
+  if(!items){ say("That isn't a copy from the Grab Envato tracks bookmark. On the Envato results page, click the bookmark first, then paste here."); return; }
+  if(!items.length){ say("The copy had no tracks in it. Wait for the Envato results to load, click the bookmark again, then paste."); return; }
+  items.forEach(it=>{ if(!envatoPasted.some(x=>x.url===it.url)) envatoPasted.push(it); });
+  musicBusy=true; render();
+  try{ const n=await rankEnvato(envatoPasted.slice(-60),say);
+    trackMsg="Envato: the best "+n+" of the "+envatoPasted.length+" track(s) you grabbed were added with their links"+(say.unjudged?" (the first ones — the AI didn't answer in time to rank them).":".")+" Grab another search and paste again to choose from more."; }
+  catch(e){ trackMsg="Couldn't add the Envato tracks: "+((e&&e.message)||"unknown error"); }
+  musicBusy=false; save(); render();
+}
+function envatoGrabPanel(){
+  const box=h("input",{type:"text",placeholder:"…or click here and press Cmd+V",style:"width:240px;max-width:100%","aria-label":"Paste the tracks copied from Envato",disabled:musicBusy});
+  box.addEventListener("paste",e=>{ e.preventDefault(); pasteEnvato((e.clipboardData||window.clipboardData).getData("text")); });
+  const fromClip=async()=>{ try{ pasteEnvato(await navigator.clipboard.readText()); }catch(e){ box.focus(); const el=$("#trackMsg"); if(el) el.textContent="The browser didn't allow reading the clipboard. Click the box next to the button and press Cmd+V."; } };
+  const mark=h("a",{href:ENVATO_GRAB,class:"btn small",draggable:"true",title:"Drag me to your bookmarks bar",style:"cursor:grab",onclick:e=>{ e.preventDefault(); alert("Drag this button to your bookmarks bar (View > Always Show Bookmarks Bar). Then click it there while you're on an Envato search page."); }},"Grab Envato tracks");
+  const terms=[...new Set((Array.isArray(S.project.envatoTerms)?S.project.envatoTerms:[]).concat((S.tracks||[]).filter(t=>t.source==="Envato Elements"&&t.search).map(t=>t.search)))].slice(0,3);
+  return h("div",{style:"margin:10px 0;padding:10px 12px;border-radius:10px;background:var(--fill)"},
+    h("div",{class:"row"},h("b",null,"Envato tracks"),h("span",{class:"note"},"Envato doesn't let this site search it, so your browser does it in three clicks.")),
+    h("ol",{style:"margin:8px 0 0;padding-left:20px;font-size:14px;line-height:1.9"},
+      h("li",null,"Once only: drag this to your bookmarks bar ",mark),
+      h("li",null,terms.length?"Open an Envato search: ":"Open an Envato music search (click Find music first to get searches matched to the direction, or search Envato yourself)",...terms.map(q=>h("a",{class:"btn small",style:"margin-right:6px",href:envatoUrl(q),target:"_blank",rel:"noopener"},q)),terms.length?"then click the bookmark on that page.":", then click the bookmark on that page."),
+      h("li",null,"Come back here: ",h("button",{class:"btn primary small",style:"margin-right:8px",disabled:musicBusy,onclick:fromClip},"Paste from Envato"),box)),
+    h("p",{class:"note",style:"margin:6px 0 0"},"The tool listens to the tracks, picks the 3 that fit the direction best, and adds them with their links and play buttons."));
 }
 let musicBusy=false;
 async function autoMusic(){
   if(musicBusy||!SAMPLE) return; musicBusy=true; S.project.musicAuto=true; render();
   const say=t=>{ trackMsg=t; const el=$("#trackMsg"); if(el) el.textContent=t; }, out=[];
   const L=lib();
-  if(L.folderId&&MCP){ say("Picking the best music from "+L.folderName+"…"); await scanLibrary({},{set textContent(v){ say(v); }});
+  if(L.folderId&&MCP){ say("Picking the best music from "+L.folderName+"…"); try{ await scanLibrary({},{set textContent(v){ say(v); }}); }catch(e){}
     const n=(S.tracks||[]).filter(t=>t.source==="Drive library").length; out.push(n?"Game folder: picked "+n+", best first.":"Game folder: "+(L.msg||"no usable music.")); }
   else out.push(gf()?"Game folder: no music in it.":"No game folder linked — add one on the Footage step to use the game's own music.");
-  try{ const n=await findEnvato(say); out.push("Envato: "+n+" track(s) matched to the direction."); }
-  catch(e){ out.push("Envato: "+((e&&e.message)||"search failed")+" Use Add Envato track to paste links instead."); }
+  try{ const n=await findEnvato(say); out.push("Envato: "+n+" track(s) added with their links"+(say.unjudged?" (the first results — the AI didn't answer in time to rank them).":", matched to the direction.")); }
+  catch(e){ out.push("Envato couldn't be searched automatically: "+((e&&e.message)||"search failed.")+(e&&e.links?" "+e.links+" search(es) are ready in the Envato tracks box — open one, click your Grab Envato tracks bookmark, then Paste from Envato.":" Use Add Envato track to paste a link instead.")); }
   musicBusy=false; trackMsg=out.join(" "); save(); render();
 }
 const goodTracks=()=>S.tracks.filter(t=>t.url).length;
@@ -1490,7 +1543,7 @@ function stepMusic(){
         h("button",{class:"btn small",onclick:()=>{S.tracks.push({id:uid(),source:"Google Drive",name:"",url:"",mood:"",energy:"",notes:""}); save(); render();}},"Add Drive track")),
       h("p",{class:"note",id:"trackMsg"},trackMsg||""),
       !MCP?h("p",{class:"note"},"Sign in with Google to find music."):null,
-      h("p",{class:"note"},"Envato tracks are found and linked automatically, and play on the developer page. To add one yourself, paste its link."),
+      envatoGrabPanel(),
       S.tracks.map((t,i)=>{ const prev=h("div",{style:"margin-top:8px"});
         return h("div",{class:"panel",style:"margin-top:12px"},
           h("div",{class:"row"},h("span",{class:"chip",style:"background:var(--lav);color:var(--indigo)"},t.source),(t.chosenFor||[]).map(l=>h("span",{class:"chip",style:"background:var(--indigo);color:#fff"},"Chosen for "+l)),t.chosen?h("span",{class:"chip",style:"background:var(--indigo);color:#fff"},"Chosen"):null,t.label?h("b",null,t.label):null,h("span",{class:"spacer"}),
@@ -1501,7 +1554,7 @@ function stepMusic(){
             h("button",{class:"btn ghost small",onclick:()=>{S.tracks.splice(i,1); save(); render();}},"Remove")),
           prev,
           h("div",{class:"grid2",style:"margin-top:8px"},fld(t,"name","Track name"),
-            (()=>{ const el=h("input",{type:"text",placeholder:t.source==="Envato Elements"?"Paste the Envato track link":"Drive link",value:t.url||"",oninput:e=>{t.url=e.target.value.trim(); t.locked=!!t.url; save(); }}); el.addEventListener("change",()=>render()); return h("label",{class:"f"},"Link",el); })(),
+            (()=>{ const el=h("input",{type:"text",placeholder:t.source==="Envato Elements"?"Paste the Envato track link":"Drive link",value:t.url||"",oninput:e=>{t.url=e.target.value.trim(); t.locked=!!t.url; save(); }}); el.addEventListener("change",()=>{ const m=!t.name&&String(t.url).match(/^https:\/\/(?:elements|app)\.envato\.com\/(?:[a-z-]+\/)*([a-z0-9-]+?)-[A-Z0-9]{6,8}(?:[?#].*)?$/); if(m){ t.name=m[1].split("-").map(w=>w.charAt(0).toUpperCase()+w.slice(1)).join(" "); save(); } render(); }); return h("label",{class:"f"},"Link",el); })(),
             fld(t,"mood","Mood"),fld(t,"energy","Energy"),h("div",{class:"wide"},fld(t,"notes","Notes",true))));
       })),
     h("h2",null,"Direction"),
