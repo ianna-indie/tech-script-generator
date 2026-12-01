@@ -756,7 +756,8 @@ async function contactSheets(frames){
 function projectText(){
   const p=S.project;
   return ["Game: "+(p.game||"(not given)"),"Cuts to script (separate shot list each): "+cuts().map(t=>cutLabel(t)+" ["+t+(t==="Other"?": "+(p.videoTypeOther||""):"")+"] — target "+(p.durations[t]||"not given")+shotRange(t)).join("; "),"Platform: "+(p.platform||"(not given)"),"Aspect ratio: "+(p.aspect||"(not given)"),"Max lower thirds per cut: "+(p.supersCap||5),
-    p.copyMode==="mine"?"ON-SCREEN TEXT — written by the editor. Use every line exactly as written, each on the one shot it fits best, with the graphics type shown. Do not reword, drop or add any on-screen text.\n"+(cuts().map(t=>{ const l=copyLines(t); return l.length?cutLabel(t)+":\n"+l.map(x=>"- ["+x.type+"] "+x.text).join("\n"):""; }).filter(Boolean).join("\n")||"(none given — use no on-screen text)"):"On-screen text: you write it, from the brief.",
+    (()=>{ const m=copyMode(), per=cuts().map(t=>[t,copyLines(t)]); if(m==="ai"||(m==="brief"&&!per.some(x=>x[1].length))) return "On-screen text: you write it, from the brief.";
+      return "ON-SCREEN TEXT — "+(m==="brief"?"taken from the brief":"written by the editor")+". Use every line exactly as written, each on the one shot it fits best, with the graphics type shown. Do not reword, drop or add any on-screen text"+(m==="brief"?" for a trailer that has lines here":"")+".\n"+per.map(([t,l])=>cutLabel(t)+":\n"+(l.length?l.map(x=>"- ["+x.type+"] "+x.text).join("\n"):(m==="brief"?"(the brief gives none — write this trailer's on-screen text yourself, from the brief)":"(none — no on-screen text in this trailer)"))).join("\n"); })(),
     "Required messaging: "+(p.messaging||"(none given)"),"Mandatory items: "+(p.mandatory||"(none given)"),"BRIEF:\n"+(p.brief||"(no brief text)")].join("\n");
 }
 const RULES=`Answer with valid JSON only — no prose, no code fences.
@@ -792,10 +793,39 @@ const shotKey=x=>cutLabel(x.cut)+"-"+pad(shotsOf(x.cut).indexOf(x)+1);
 function shotRange(t){ const d=String(S.project.durations[t]||""), nums=(d.match(/\d+(\.\d+)?/g)||[]).map(Number); if(!nums.length) return ""; let sec=Math.max(...nums); if(/min/i.test(d)&&sec<=5) sec*=60; if(sec<10||sec>600) return ""; return " (about "+Math.max(4,Math.round(sec/4.5))+"-"+Math.max(5,Math.round(sec/3))+" shots; never longer than the target)"; }
 /* On-screen text the editor wrote themselves (Brief step): one line per card. */
 const COPY_PREFIX=[[/^(title(\s*card)?|intro)\s*[:\-–]\s*/i,"Title Card"],[/^(end(\s*-?\s*card)?|outro|cta)\s*[:\-–]\s*/i,"End-card"],[/^(lower\s*-?\s*thirds?|l3|super)\s*[:\-–]\s*/i,"Lower Thirds"]];
-function copyLines(t){ if(S.project.copyMode!=="mine") return []; return String((S.project.copy||{})[t]||"").split(/\n+/).map(l=>l.trim().replace(/^(?:[-•*]\s+|\d+[.)]\s+)/,"")).filter(Boolean).map(l=>{ for(const [re,type] of COPY_PREFIX){ if(re.test(l)) return {type,text:l.replace(re,"").trim()}; } return {type:"Lower Thirds",text:l}; }).filter(x=>x.text); }
+const copyMode=()=>S.project.copyMode||"brief";
+function copyLines(t){ if(copyMode()==="ai") return []; return String((S.project.copy||{})[t]||"").split(/\n+/).map(l=>l.trim().replace(/^(?:[-•*]\s+|\d+[.)]\s+)/,"")).filter(Boolean).map(l=>{ for(const [re,type] of COPY_PREFIX){ if(re.test(l)) return {type,text:l.replace(re,"").trim()}; } return {type:"Lower Thirds",text:l}; }).filter(x=>x.text); }
 function copyMissing(c){ const have=shotsOf(c).filter(s=>hasSuper(s)).map(s=>normTxt(s.superText)); return copyLines(c).filter(l=>{ const i=have.indexOf(normTxt(l.text)); if(i<0) return true; have.splice(i,1); return false; }); }
 /* The editor's lines win: exact wording and type, and nothing the AI added on its own. */
-function applyMyCopy(){ if(S.project.copyMode!=="mine") return; cuts().forEach(c=>{ const lines=copyLines(c), used=new Set(); shotsOf(c).forEach(s=>{ if(!String(s.superText||"").trim()){ if(!s.superArt) s.superType="None"; return; } const k=normTxt(s.superText), i=lines.findIndex((l,j)=>!used.has(j)&&normTxt(l.text)===k); if(i>=0){ used.add(i); s.superText=lines[i].text; s.superType=lines[i].type; } else if(!s.superArt){ s.superType="None"; s.superText=""; } }); }); }
+function applyMyCopy(){ if(copyMode()==="ai") return; cuts().forEach(c=>{ const lines=copyLines(c), used=new Set(); if(!lines.length&&copyMode()==="brief") return; shotsOf(c).forEach(s=>{ if(!String(s.superText||"").trim()){ if(!s.superArt) s.superType="None"; return; } const k=normTxt(s.superText), i=lines.findIndex((l,j)=>!used.has(j)&&normTxt(l.text)===k); if(i>=0){ used.add(i); s.superText=lines[i].text; s.superType=lines[i].type; } else if(!s.superArt){ s.superType="None"; s.superText=""; } }); }); }
+/* Find the on-screen text the brief itself supplies (L3s, title cards, end card). Only lines that really are in the brief are kept. */
+async function extractCopy(){
+  const p=S.project; if(!hasBrief()) return 0; if(!p.copy) p.copy={};
+  const names=cuts().map(t=>'"'+cutLabel(t)+'"').join(", ");
+  const out=await SAMPLE.json(`Answer with valid JSON only — no prose, no code fences.
+Find the ON-SCREEN TEXT that this game trailer brief itself supplies: lower thirds (L3s), supers, on-screen lines, feature callouts, taglines, title cards, and end card lines (release date, call to action, "wishlist now", platforms).
+Rules:
+- Copy each line WORD FOR WORD from the brief. Do not write new lines, fix, shorten or translate anything.
+- Only text meant to appear on screen in the trailer. Not descriptions of shots, not notes to the editor, not text that is inside the game's own footage.
+- type is "Lower Thirds" (text over gameplay — the default), "Title Card" (a full-screen title or statement) or "End-card" (end card contents).
+- Sort lines by trailer: ${names}. If the brief gives lines without saying which trailer, put them in every trailer. Keep the brief's order.
+- If the brief gives no on-screen text for a trailer, return an empty list for it.
+
+PROJECT
+Game: ${p.game||"(not given)"}
+Trailers: ${cuts().map(cutLabel).join(", ")}
+Required messaging: ${p.messaging||"(none given)"}
+Mandatory items: ${p.mandatory||"(none given)"}
+BRIEF:
+${p.brief||"(no brief text)"}
+
+Return ONLY JSON: {"cuts":[{"cut":"RDA","lines":[{"type":"Lower Thirds","text":""}]}]}`,{modelTier:"default",cache:false});
+  const hay=normTxt([p.brief,p.messaging,p.mandatory].join(" ")), byLabel={}; cuts().forEach(t=>byLabel[cutLabel(t).toLowerCase()]=t);
+  const found={}; cuts().forEach(t=>found[t]=[]);
+  (out.cuts||[]).forEach(g=>{ const t=byLabel[String(g.cut||"").toLowerCase()]; if(!t) return; (g.lines||[]).forEach(l=>{ const text=String((l&&l.text)||"").replace(/\s+/g," ").trim().replace(/^["'“‘]+|["'”’]+$/g,""), k=normTxt(text); if(!k||!hay.includes(k)||found[t].some(x=>normTxt(x.text)===k)) return; found[t].push({type:["Title Card","End-card"].includes(l.type)?l.type:"Lower Thirds",text}); }); });
+  let n=0; cuts().forEach(t=>{ n+=found[t].length; p.copy[t]=found[t].map(l=>(l.type==="Title Card"?"Title: ":l.type==="End-card"?"End card: ":"")+l.text).join("\n"); });
+  p.copySig=briefSig(); p.copyFound=n; save(); return n;
+}
 async function readBrief(force){
   if(!hasBrief()) return null;
   const sig=briefSig(), old=ck();
@@ -877,29 +907,34 @@ function checklistPanel(){
     h("div",{class:"row",style:"margin-top:12px"},ty,cu,add,h("button",{class:"btn small",onclick:doAdd},"Add")));
 }
 function briefPanel(c){
-  if(!ckItems().length&&S.project.copyMode!=="mine") return null;
+  if(!ckItems().length&&!copyLines(c).length) return null;
   const all=ckFor(c).filter(i=>CK_CHECKED.has(i.type)), miss=uncovered(c), cm=copyMissing(c), pre=cutLabel(c).toLowerCase()+"-";
   const probs=((ck()&&ck().problems)||[]).filter(p=>p.key.toLowerCase().startsWith(pre));
   const li=(...k)=>h("li",{style:"margin:3px 0"},...k);
   return h("div",{class:"panel",style:"margin-top:12px"},
     h("div",{class:"row"},h("b",null,"Brief check — "+cutLabel(c)),all.length?h("span",{class:"counter"+(miss.length?" over":"")},(all.length-miss.length)+" / "+all.length+" brief items covered"):null,h("span",{class:"spacer"}),h("button",{class:"btn small",disabled:!SAMPLE||!hasBrief(),onclick:e=>recheckBrief(e.currentTarget)},"Re-check against the brief")),
     miss.length?h("div",null,h("p",{class:"note",style:"margin:8px 0 0"},"In the brief, but no shot covers it:"),h("ul",{style:"margin:4px 0 0;padding-left:18px"},miss.map(i=>li(h("b",null,CK_TYPES[i.type]+": "),i.text+" ",h("button",{class:"btn ghost small",onclick:()=>addShotFor(i,c)},"Add a shot"),h("button",{class:"btn ghost small",onclick:()=>{ i.ok=Object.assign({},i.ok,{[c]:true}); save(); render(); }},"Not needed"))))):null,
-    cm.length?h("div",null,h("p",{class:"note",style:"margin:8px 0 0"},"Your on-screen text that isn't on a shot yet:"),h("ul",{style:"margin:4px 0 0;padding-left:18px"},cm.map(l=>li(h("b",null,l.type+": "),l.text+" ",h("button",{class:"btn ghost small",onclick:()=>{ S.shots.push({cut:c,id:uid(),desc:"",purpose:"",edited:true,options:[],recommended:null,selected:null,manual:false,scene:(shotsOf(c).slice(-1)[0]||{}).scene||1,shotType:"Full screen",sound:"None",soundDesc:"",superType:l.type,superText:l.text,sfx:"",notes:"",status:"Needs capture",confirm:[],covers:[]}); save(); render(); }},"Add as a shot"))))):null,
+    cm.length?h("div",null,h("p",{class:"note",style:"margin:8px 0 0"},"On-screen text that isn't on a shot yet:"),h("ul",{style:"margin:4px 0 0;padding-left:18px"},cm.map(l=>li(h("b",null,l.type+": "),l.text+" ",h("button",{class:"btn ghost small",onclick:()=>{ S.shots.push({cut:c,id:uid(),desc:"",purpose:"",edited:true,options:[],recommended:null,selected:null,manual:false,scene:(shotsOf(c).slice(-1)[0]||{}).scene||1,shotType:"Full screen",sound:"None",soundDesc:"",superType:l.type,superText:l.text,sfx:"",notes:"",status:"Needs capture",confirm:[],covers:[]}); save(); render(); }},"Add as a shot"))))):null,
     probs.length?h("div",null,h("p",{class:"note",style:"margin:8px 0 0"},"Doesn't match the brief:"),h("ul",{style:"margin:4px 0 0;padding-left:18px"},probs.map(p=>li(h("b",null,p.key+": "),p.problem)))):null,
     !miss.length&&!cm.length&&!probs.length?h("p",{class:"note",style:"margin:6px 0 0"},"Every brief item for this trailer is covered."):null);
 }
 function copyPanel(){
-  const p=S.project; if(!p.copy) p.copy={}; const mode=p.copyMode||"ai", cap=Number(p.supersCap)||5;
+  const p=S.project; if(!p.copy) p.copy={}; const mode=copyMode(), cap=Number(p.supersCap)||5;
   const opt=(m,title,sub)=>h("label",{class:"row",style:"align-items:flex-start;gap:8px;font-size:14px;cursor:pointer;flex-wrap:nowrap"},h("input",{type:"radio",name:"copyMode",checked:mode===m,onchange:()=>{ p.copyMode=m; save(); render(); }}),h("span",null,h("b",null,title),h("br"),h("span",{class:"note"},sub)));
+  const fmsg=h("span",{class:"note"},mode==="brief"&&p.copySig?(p.copySig!==briefSig()?"The brief changed — look again.":(p.copyFound?p.copyFound+" line(s) found in the brief.":"The brief gives no on-screen text — the AI will write it.")):"");
+  const find=async e=>{ const b=e.currentTarget; if(!hasBrief()){ fmsg.textContent="Paste the brief first."; fmsg.className="err"; return; } if(cuts().some(t=>String(p.copy[t]||"").trim())&&!confirm("Replace the lines below with what's in the brief?")) return;
+    b.disabled=true; b.textContent="Looking…"; try{ await extractCopy(); render(); }catch(err){ fmsg.textContent="Couldn't look: "+((err&&err.message)||"unknown error"); fmsg.className="err"; b.disabled=false; b.textContent="Find on-screen text in the brief"; } };
   return h("div",{class:"wide panel"},
     h("b",null,"On-screen text"),h("span",{class:"note"}," — lower thirds, title cards and the end card"),
-    h("div",{style:"display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:10px"},
+    h("div",{style:"display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:10px"},
+      opt("brief","Find it in the brief","The brief's own lines, word for word. Where it gives none, the AI writes them."),
       opt("ai","Ask AI to write it","Written from the brief, in the game's voice. You can edit every line."),
       opt("mine","I'll write it","Your lines are used word for word. Nothing is added or reworded.")),
-    mode==="mine"?h("div",{class:"grid2",style:"margin-top:12px"},cuts().map(t=>{ const ta=h("textarea",{rows:6,placeholder:"One line per card, in trailer order\nMEET YOUR QUOTA\nTitle: THE SUN IS GONE\nEnd card: OUT OCTOBER 27 — WISHLIST NOW"}); ta.value=p.copy[t]||""; const n=h("span",{class:"h"});
+    mode==="brief"?h("div",{class:"row",style:"margin-top:12px"},h("button",{class:"btn small",disabled:!SAMPLE,onclick:find},"Find on-screen text in the brief"),fmsg):null,
+    mode!=="ai"?h("div",{class:"grid2",style:"margin-top:12px"},cuts().map(t=>{ const ta=h("textarea",{rows:6,placeholder:mode==="brief"?"Lines found in the brief appear here. You can edit them.":"One line per card, in trailer order\nMEET YOUR QUOTA\nTitle: THE SUN IS GONE\nEnd card: OUT OCTOBER 27 — WISHLIST NOW"}); ta.value=p.copy[t]||""; const n=h("span",{class:"h"});
       const upd=()=>{ const l=copyLines(t), lt=l.filter(x=>x.type==="Lower Thirds").length; n.textContent=lt+" / "+cap+" lower thirds"+(l.length>lt?" · "+(l.length-lt)+" title/end card(s)":""); n.className=lt>cap?"err":"h"; };
       ta.addEventListener("input",e=>{ p.copy[t]=e.target.value; save(); upd(); }); upd(); return h("label",{class:"f"},"On-screen text — "+cutLabel(t),n,ta); })):null,
-    mode==="mine"?h("p",{class:"note"},'Start a line with "Title:" for a title card or "End card:" for the end card. Everything else is a lower third.'):null);
+    mode!=="ai"?h("p",{class:"note"},(mode==="brief"?"Found automatically when you analyse, or with the button above. ":"")+'A line starting "Title:" is a title card and "End card:" is the end card. Everything else is a lower third.'):null);
 }
 async function analyse(){
   if (!SAMPLE){ return; }
@@ -908,6 +943,7 @@ async function analyse(){
     logIt("Reading the brief…");
     try{ const c=await readBrief(); if(c) logIt("Brief checklist: "+c.items.length+" requirements."); }
     catch(e){ if(e&&e.code==="rate_limited") throw e; logIt("Couldn't list the brief's requirements ("+((e&&e.message)||"error")+") — planning from the brief text only."); }
+    if(copyMode()==="brief"&&hasBrief()&&S.project.copySig!==briefSig()){ try{ const n=await extractCopy(); logIt(n?"Found "+n+" on-screen line(s) in the brief — used word for word.":"The brief gives no on-screen text — the AI will write it."); }catch(e){ if(e&&e.code==="rate_limited") throw e; logIt("Couldn't look for on-screen text in the brief ("+((e&&e.message)||"error")+")."); } }
     await extractFrames(); save();
     let sheets=[];
     if (S.frames.length){ logIt("Building "+Math.ceil(S.frames.length/16)+" contact sheet(s) from "+S.frames.length+" frames…"); sheets=await contactSheets(S.frames); }
@@ -1380,7 +1416,7 @@ function qc(){
   items.push([noDesc===0,noDesc?noDesc+" shot(s) have no description":"Every shot has a description"]);
   const long=S.shots.filter(s=>words(s.desc)>20).length; items.push([long===0,long?long+" description(s) run over 20 words — simplify them for the devs (Review)":"Descriptions are short enough for the devs"]);
   if(ckItems().length) cuts().forEach(c=>{ const m=uncovered(c).length; items.push([m===0,cutLabel(c)+": "+(m?m+" brief item(s) not covered by any shot":"every brief item is covered")]); });
-  if(S.project.copyMode==="mine") cuts().forEach(c=>{ const m=copyMissing(c).length; items.push([m===0,cutLabel(c)+": "+(m?m+" of your on-screen lines aren't on a shot":"all your on-screen text is placed")]); });
+  cuts().forEach(c=>{ if(!copyLines(c).length) return; const m=copyMissing(c).length; items.push([m===0,cutLabel(c)+": "+(m?m+" on-screen line(s) aren't on a shot yet":"all the on-screen text is placed")]); });
   cuts().forEach(c=>items.push([supersUsed(c)<=cap,cutLabel(c)+" lower thirds "+supersUsed(c)+" / "+cap]));
   items.push([noFrame===0,noFrame?noFrame+" shot(s) have no frame and aren't marked \"no screenshot\"":"Every shot has a frame or is marked no screenshot"]);
   items.push([conf===0,conf?conf+" item(s) still need confirmation":"Nothing flagged for confirmation"]);
@@ -1802,7 +1838,7 @@ Rules:
 - type is one of: Lower Thirds, Title Card, End-card. Only use shot keys from the list.
 
 PROJECT
-${projectText().replace(/ON-SCREEN TEXT — written by the editor[\s\S]*?(?=\nRequired messaging:)/,"On-screen text: you write it, from the brief.")}
+${projectText().replace(/ON-SCREEN TEXT — [\s\S]*?(?=\nRequired messaging:)/,"On-screen text: you write it, from the brief.")}
 ${ckItems().length?"\nBRIEF CHECKLIST\n"+ckText()+"\n":""}
 SHOTS
 ${shots}
@@ -1878,7 +1914,7 @@ function stepSupers(){
         const rg=h("input",{type:"range",min:48,max:200,step:2,value:T.size,"aria-label":lab+" size"}); rg.addEventListener("input",e=>setT("size",Number(e.target.value)));
         return h("div",{class:"f"},lab,h("div",{class:"row",style:"flex-wrap:nowrap;gap:6px"},sel("position",POSITIONS),sel("plate",PLATES)),rg); })):h("div",{class:"row",style:"margin-top:12px"},h("button",{class:"btn small",onclick:()=>{ st.types=freshStyle().types; save(); render(); }},"Give title and end cards their own look")),
       h("p",{class:"note"},"Lower thirds use the look above. Title cards and the end card share its font and colours, with their own position, plate and size. Draft look — devs see these marked as not final.")),
-    h("div",{class:"panel",style:"margin-top:12px"},h("div",{class:"row"},h("b",null,"On-screen text"),h("span",{class:"note"},S.project.copyMode==="mine"?"You're writing it yourself (set on the Brief step).":"Type it on each card below, or let the AI write it."),h("span",{class:"spacer"}),h("button",{class:"btn small",disabled:!SAMPLE,onclick:e=>suggestCopy(e.currentTarget,cmsg)},S.project.copyMode==="mine"?"Ask AI for ideas":"Write it with AI")),cmsg),
+    h("div",{class:"panel",style:"margin-top:12px"},h("div",{class:"row"},h("b",null,"On-screen text"),h("span",{class:"note"},copyMode()==="mine"?"You're writing it yourself (set on the Brief step).":copyMode()==="brief"?"Taken from the brief where it gives any (set on the Brief step).":"Type it on each card below, or let the AI write it."),h("span",{class:"spacer"}),h("button",{class:"btn small",disabled:!SAMPLE,onclick:e=>suggestCopy(e.currentTarget,cmsg)},copyMode()==="ai"?"Write it with AI":"Ask AI for ideas")),cmsg),
     h("div",{class:"row",style:"margin-top:16px"},h("b",null,items.length+" card(s)"),h("span",{class:"spacer"}),
       h("button",{class:"btn",onclick:e=>downloadAllCardPSDs(e.currentTarget,dmsg)},"Edit all in Photoshop"),
       h("button",{class:"btn",onclick:()=>uploadManyCardArt(dmsg)},"Upload edited cards"),
