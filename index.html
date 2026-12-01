@@ -2071,7 +2071,7 @@ function fitCards(){ let n=0; superItems().forEach(it=>{ const s=it.s; n++; if(s
   for(const sc of [0.9,0.8,0.72]){ if(layoutSuper(it.text,Object.assign({},st,{_sc:sc}),1920,1080).lines.length===1){ s.superAdj={dx:0,dy:0,scale:sc,auto:true}; break; } } }); return n; }
 async function applyStyleOption(o){
   const st=sty(), gameFont=st.customFont&&st.customFont.fromGame?st.customFont.name:"";
-  Object.assign(st,o.style); if(gameFont||(st.customFont&&!o.style.font)) st.font=(st.customFont||{}).name||st.font;
+  Object.assign(st,o.style); if(!o.ownFont&&(gameFont||(st.customFont&&!o.style.font))) st.font=(st.customFont||{}).name||st.font;
   st.mode="design"; st.chosen=o.name;
   const keep=o.style.plate==="panel"?"panel":o.style.plate==="art"?"art":"none";   // title and end cards follow the chosen style, centred and larger
   st.types={title:{position:"center",size:Math.round(o.style.size*1.5),plate:keep},end:{position:"center",size:Math.round(o.style.size*1.3),plate:keep}};
@@ -2082,7 +2082,7 @@ async function applyStyleOption(o){
 let styleBusy=false, styleNote="", styleNoteCls="note";
 const FONT_GUIDE="Pixel art → Pixelify Sans, Press Start 2P, Silkscreen, VT323. Retro 3D / PS1-era / terminal → VT323, Share Tech Mono, Space Mono, IBM Plex Mono, Courier Prime. Sci-fi → Orbitron, Audiowide, Exo 2, Russo One, Rajdhani, Teko. Horror or grim → Special Elite, Creepster, Nosifer, Metal Mania, Courier Prime. Military or industrial → Black Ops One, Staatliches, Fjalla One, Teko. Fantasy or historical → Cinzel, Cormorant Garamond, Playfair Display, Pirata One, MedievalSharp. Western → Rye, Alfa Slab One. Loud action or arcade → Bebas Neue, Anton, Bungee, Archivo Black, Bangers. Friendly or cosy → Poppins, Righteous, Montserrat, Fredoka, Baloo 2, Luckiest Guy. Hand-made → Permanent Marker.";
 async function suggestStyles(){
-  if(styleBusy) return; styleBusy=true; const st=sty(); st.optionsTried=true;
+  if(styleBusy) return; styleBusy=true; const st=sty(); st.optionsTried=true; const keepFb=(st.options||[]).filter(o=>o.fromFeedback);
   const say=(t,cls)=>{ styleNote=t; styleNoteCls=cls||"note"; const el=$("#styleMsg"); if(el){ el.textContent=t; el.className=styleNoteCls; } };
   say("Getting the game's screenshots and trailer frames…"); render();
   let ai={}, pal=null, aiErr="", survey={}, close=[], note="";
@@ -2158,7 +2158,7 @@ Return ONLY JSON: {"artStyle":"","pixelArt":false,"uiLook":"","uiPanel":{"corner
   let refOpts=[], refErr="";
   if(refsOf().length&&SAMPLE){ say("Reading your style reference…"); try{ refOpts=await readReference(pal,ai); }catch(e){ refErr=(e&&e.message)||"AI error"; } }
   sayRef(refErr?"Couldn't read the reference: "+refErr:refOpts.length?refOpts.length+" designs from your reference are first in the list."+(st.refCut?" "+st.refCut:""):"",refErr?"err":"okc");
-  st.options=refOpts.concat(opts);
+  st.options=keepFb.concat(refOpts,opts);
   st.optionsFrom=[ai.artStyle||survey.artStyle,refOpts.length?refsOf().length+" reference(s) of yours":"",all.length?all.length+" screenshot and trailer frame(s) looked through":"no game frames yet — link the game folder or add stills"].filter(Boolean).join(" · ");
   st.study={artStyle:ai.artStyle||survey.artStyle||"",mood:survey.mood||"",era:survey.era||"",lettering:survey.lettering||"",uiLook:ai.uiLook||"",font:gameFont||(FONT_CHOICES.includes(ai.font)?ai.font:""),frames:close.map(c=>({id:c.f.id,why:c.why}))};
   styleBusy=false; say(aiErr?"The AI couldn't finish studying the game ("+aiErr+") — these come from the game's measured colours only.":note,aiErr?"err":"note"); save(); render();
@@ -2307,6 +2307,125 @@ function refPanel(){
     refs.length&&st.refElements&&st.refElements.length?h("p",{class:"note",style:"margin:6px 0 0"},"Elements it found: "+st.refElements.join(" · ")):null,
     h("p",{class:refNoteCls,id:"refMsg",style:"margin:6px 0 0"},refNote));
 }
+/* ---------- feedback: the editor says what's wrong with the designs and what they want, and the AI redoes them ---------- */
+let fbBusy=false, fbNote="", fbNoteCls="note", fbDraft="", fbAbout="";
+const sayFb=(t,cls)=>{ fbNote=t; fbNoteCls=cls||"note"; const el=$("#fbMsg"); if(el){ el.textContent=t; el.className=fbNoteCls; } };
+const fbFont=o=>{ const st=sty(); return st.customFont&&!o.ownFont?st.customFont.name:(o.style.font||st.font||""); };
+/* One picture of the current designs, each labelled D1, D2…, so the AI sees what the editor is looking at. */
+async function optionSheet(opts,sample){
+  const st=sty(), cw=640, ch=360, lh=34, cols=opts.length>1?2:1, rows=Math.ceil(opts.length/cols);
+  const c=document.createElement("canvas"); c.width=cols*cw; c.height=rows*(ch+lh); const x=c.getContext("2d"); x.fillStyle="#08071A"; x.fillRect(0,0,c.width,c.height);
+  const f=(S.shots.map(s=>s.selected&&s.selected!=="none"?frameById(s.selected):null).find(v=>v&&v.dataUrl))||S.frames.find(v=>v.dataUrl); let bg=null; if(f){ try{ bg=await loadImg(f.dataUrl); }catch(e){} }
+  for(let k=0;k<opts.length;k++){ const o=opts[k], ox=(k%cols)*cw, oy=Math.floor(k/cols)*(ch+lh);
+    const os=Object.assign({},st,o.style,{_dx:0,_dy:0,_sc:1}); os.font=fbFont(o)||os.font;
+    try{ await ensureFont(Object.assign({},os,{mode:"design"})); }catch(e){}
+    x.save(); x.translate(ox,oy); x.beginPath(); x.rect(0,0,cw,ch); x.clip();
+    if(bg){ const sc=Math.max(cw/bg.width,ch/bg.height); x.drawImage(bg,(cw-bg.width*sc)/2,(ch-bg.height*sc)/2,bg.width*sc,bg.height*sc); }
+    try{ designDraw(x,os.upper?sample.toUpperCase():sample,os,cw,ch); }catch(e){}
+    x.restore(); x.fillStyle="#FFFFFF"; x.font="600 20px sans-serif"; x.textBaseline="middle"; x.textAlign="left"; x.fillText(("D"+(k+1)+" — "+o.name).slice(0,52),ox+10,oy+ch+lh/2); }
+  return await new Promise(res=>c.toBlob(res,"image/jpeg",0.86));
+}
+const fbDescribe=o=>{ const s=o.style, P=s.panel||{}; return {plate:s.plate,corner:P.corner,border:P.border,borderColor:P.borderColor||"",inner:!!P.inner,trim:P.trim,opacity:s.plateOpacity,plateColor:s.plateColor,textColor:s.text,accent:s.accent,textTreatment:s.stroke?"outline":s.shadow?"shadow":"plain",outlineWeight:s.stroke||0,outlineColor:inkOf(s),font:fbFont(o),upper:!!s.upper,tracking:s.tracking,size:s.size,position:s.position}; };
+/* A revised design: the design it was based on, with every setting the AI returned (and that is valid) laid over it. */
+function styleFromFeedback(baseOpt,d,newArt){
+  const b=baseOpt.style, hexOk=v=>/^#[0-9a-f]{6}$/i.test(v||""), num=(v,lo,hi,dv)=>typeof v==="number"&&isFinite(v)?Math.min(hi,Math.max(lo,v)):dv, hex=(v,dv)=>hexOk(v)?v.toUpperCase():dv;
+  const s=Object.assign({},b), bp=b.panel||{corner:"square",border:0,borderColor:"",inner:false,trim:"none"};
+  let plate=PLATES.concat("art").includes(d.plate)?d.plate:b.plate, art=plate==="art"?(newArt||b.art||null):null;
+  if(plate==="art"&&!art) plate=b.plate==="art"?"panel":b.plate;
+  s.plate=plate; if(art){ s.art=art; s.pixel=!!art.pixel; } else delete s.art;
+  s.panel={corner:CORNERS.includes(d.corner)?d.corner:bp.corner,border:Math.round(num(d.border,0,3,bp.border||0)),borderColor:hex(d.borderColor,bp.borderColor||""),inner:typeof d.inner==="boolean"?d.inner:!!bp.inner,trim:TRIMS.includes(d.trim)?d.trim:(bp.trim||"none")};
+  s.plateOpacity=num(d.opacity,0,1,b.plateOpacity==null?1:b.plateOpacity); s.plateColor=art?art.fill:hex(d.plateColor,b.plateColor);
+  s.text=hex(d.textColor,b.text); s.accent=hex(d.accent,b.accent); s.ink=hex(d.outlineColor,inkOf(b));
+  const ow=Math.round(num(d.outlineWeight,1,14,b.stroke||5)), px=!!s.pixel;
+  if(d.textTreatment==="outline") Object.assign(s,{stroke:ow,drop:px?ow:0,shadow:!px});
+  else if(d.textTreatment==="shadow") Object.assign(s,{stroke:0,drop:0,shadow:true});
+  else if(d.textTreatment==="plain") Object.assign(s,{stroke:0,drop:0,shadow:false});
+  if(typeof d.upper==="boolean") s.upper=d.upper;
+  s.tracking=num(d.tracking,-0.05,0.3,b.tracking); s.size=Math.round(num(d.size,36,160,b.size)); if(POSITIONS.includes(d.position)) s.position=d.position;
+  let ownFont=!!baseOpt.ownFont; if(FONT_CHOICES.includes(d.font)&&d.font!==fbFont(baseOpt)){ s.font=d.font; ownFont=true; }
+  return {style:s,ownFont};
+}
+async function redoWithFeedback(text,about){
+  const st=sty(); text=String(text||"").trim(); if(fbBusy||styleBusy||refBusy) return;
+  if(!text){ sayFb("Write what's wrong and what you want first.","err"); return; }
+  if(!SAMPLE){ sayFb("The AI isn't connected here, so it can't redo the designs.","err"); return; }
+  const cur=(st.options||[]).slice(0,8); if(!cur.length){ sayFb("Suggest styles first, then say what to change.","err"); return; }
+  fbBusy=true; const t0=Date.now(), tick=setInterval(()=>sayFb("Redoing the designs with your feedback… "+Math.round((Date.now()-t0)/1000)+"s"),1000); sayFb("Redoing the designs with your feedback…"); render();
+  try{
+    let pal=null; try{ pal=await gamePalette(); }catch(e){}
+    const imgs=[await optionSheet(cur,"Lower third text")], meta=[{kind:"sheet"}];
+    for(const r of refsOf().slice(0,3)){ imgs.push(await (await fetch(r.dataUrl)).blob()); meta.push({kind:"ref",ref:r}); }
+    for(const x of ((st.study&&st.study.frames)||[]).slice(0,2)){ const f=frameById(x.id); if(f&&f.dataUrl){ imgs.push(await (await fetch(f.dataUrl)).blob()); meta.push({kind:"frame",f,why:x.why}); } }
+    const sd=st.study||{}, hist=(Array.isArray(st.feedback)?st.feedback:[]).slice(-4), aboutK=cur.findIndex(o=>o.name===about);
+    const out=await SAMPLE.json(`Answer with valid JSON only.
+You are a motion designer revising the on-screen text designs (lower thirds, title cards, end card) for a game trailer. The editor has looked at the current designs and written feedback: what is wrong and what they want. Do what the feedback asks. It overrides your own taste and anything decided before.
+
+Game: ${S.project.game||"(not given)"}${sd.artStyle?" — "+sd.artStyle:""}${sd.uiLook?". Its interface: "+sd.uiLook:""}${sd.lettering?". Its lettering: "+sd.lettering:""}
+${pal?"Colours measured from the game — most common: "+pal.main.join(", ")+(pal.vivid.length?"; most vivid: "+pal.vivid.join(", "):"")+".":""}
+Image 1 shows the current designs, each labelled D1, D2…, drawn over a game still with placeholder text.
+${meta.slice(1).map((m,k)=>"Image "+(k+2)+" = "+(m.kind==="ref"?"a style reference the editor shared (on-screen text they like)":"a frame of the game ("+m.why+")")).join(". ")}
+${st.refElements&&st.refElements.length?"Elements found in the reference earlier: "+st.refElements.join("; ")+".":""}
+
+The current designs as settings:
+${cur.map((o,k)=>"D"+(k+1)+" “"+o.name+"”"+(st.chosen===o.name?" (the one on the cards now)":"")+": "+JSON.stringify(fbDescribe(o))).join("\n")}
+${hist.length?"\nEarlier feedback from the editor, already acted on (keep honouring it unless the new feedback says otherwise):\n"+hist.map(x=>"- "+x.text).join("\n"):""}
+
+THE EDITOR'S FEEDBACK${aboutK>=0?" (about D"+(aboutK+1)+")":" (about the designs in general"+(st.chosen?"; the one in use is marked above":"")+")"}:
+"""${text.slice(0,1500)}"""
+
+Return 1 to 3 revised designs. The first is your closest reading of the feedback. Add a second or third only if the feedback can fairly be read another way or asks for options. For each, start from the design the feedback is about (basedOn), change what the feedback asks, and keep its other settings unless the feedback implies they should change too. Give every setting for each design:
+- basedOn: "D1", "D2"… name: 2-4 words. why: one short sentence on what changed.
+- plate: "none" (lettering only), "panel" (a filled plate with border, corners and trim), "box" (a plain filled rectangle), "bar" (a dark strip with a coloured line along its bottom), "outline" (an unfilled frame), "underline" (a line under the text), or "art" (a graphic cut out of an image — only if the design it is based on is already "art", or you give recut below). An "art" plate keeps its own shape and colours; only the text over it can change.
+- corner ("square", "rounded", "pill"), border (0-3), borderColor, inner (second inner edge), trim ("none", "line" = accent line along the bottom, "side" = accent block on the left, "highlight" = light line along the top, "caps" = overhanging strips above and below), opacity (0-1).
+- plateColor, textColor, accent, outlineColor as #RRGGBB. Text must stay readable on its plate.
+- textTreatment: "outline", "shadow" or "plain". outlineWeight: 1-14.
+- font, from: ${FONT_CHOICES.join(", ")}. (${FONT_GUIDE})
+- upper (all caps), tracking (letter spacing, -0.05 to 0.3), size (36 to 160; lower thirds are usually 64-110), position: one of ${POSITIONS.join(", ")}.
+- recut: ONLY if the feedback says the cut-out graphic is wrong, is missing a part, or should be taken from a reference or a game frame: {"image": that image's number (never 1), "box":[left, top, right, bottom]}, each 0 to 1000 as a fraction of that image, tight around the whole graphic including its borders and decorations. Otherwise null.
+- reply: one or two short plain sentences to the editor saying what you changed. These settings cannot do gradients, textures, icons, glows, custom shapes or animation except through a cut-out; if the feedback asks for something they cannot do, do the closest thing and say so here.
+Return ONLY JSON: {"reply":"","recut":null,"designs":[{"basedOn":"D1","name":"","why":"","plate":"panel","corner":"square","border":0,"borderColor":"#RRGGBB","inner":false,"trim":"none","opacity":1,"plateColor":"#RRGGBB","textColor":"#RRGGBB","accent":"#RRGGBB","outlineColor":"#RRGGBB","textTreatment":"plain","outlineWeight":5,"font":"","upper":true,"tracking":0.04,"size":84,"position":"lower-left"}]}`,{images:imgs,modelTier:"default",cache:false,timeout:285000})||{};
+    // a new cut-out, if the feedback asked for one
+    let newArt=null, artFrom=null, cutNote="";
+    try{ const rc=out.recut, m=rc&&meta[(Number(rc.image)||0)-1], bx=rc&&Array.isArray(rc.box)&&rc.box.length===4?rc.box.map(Number):null;
+      if(m&&m.kind!=="sheet"&&bx&&bx.every(isFinite)){ const src=m.kind==="ref"?m.ref.dataUrl:await hiResFrame(m.f), im=await loadImg(src), mx=Math.max(...bx), div=mx<=1.5?[1,1]:mx<=1000?[1000,1000]:[im.width,im.height];
+        const x1=Math.min(bx[0],bx[2])/div[0], x2=Math.max(bx[0],bx[2])/div[0], y1=Math.min(bx[1],bx[3])/div[1], y2=Math.max(bx[1],bx[3])/div[1];
+        if(x2-x1>=0.03&&y2-y1>=0.015&&x2<=1.02&&y2<=1.02){ const art=await artFromCrop(src,x1*im.width,y1*im.height,(x2-x1)*im.width,(y2-y1)*im.height,!!(st.gameRead&&st.gameRead.pixelArt)); delete art.src;
+          if(art.solid>=0.45){ await ensureArt(art); newArt=art; artFrom=m.kind; } else cutNote=" It couldn't find a clean plate to cut where it looked — use “Cut it out myself” or “Pick the plate from a still”."; } }
+    }catch(e){}
+    const names=new Set((st.options||[]).map(o=>o.name)), uniq=n=>{ n=String(n||"").trim().slice(0,40)||"Revised design"; let v=n, k=2; while(names.has(v)) v=n+" "+(k++); names.add(v); return v; };
+    const baseOf=d=>{ const k=parseInt(String(d.basedOn||"").replace(/\D/g,""),10); return cur[k-1]||(aboutK>=0?cur[aboutK]:null)||cur.find(o=>o.name===st.chosen)||cur[0]; };
+    const made=(Array.isArray(out.designs)?out.designs:[]).filter(d=>d&&typeof d==="object").slice(0,3).map(d=>{ const base=baseOf(d), r=styleFromFeedback(base,d,newArt);
+      return {name:uniq(d.name||("Revised "+base.name)),why:String(d.why||"").trim()||"Revised from “"+base.name+"” with your feedback.",style:r.style,ownFont:r.ownFont,fromFeedback:true}; });
+    if(newArt&&!made.some(o=>o.style.art===newArt)){ const base=made[0]||baseOf({}), o=artFrom==="ref"?refArtOption(newArt,base.style,""):artOption(newArt,"");
+      made.unshift({name:uniq("New cut-out"),why:"The graphic cut again, from where your feedback pointed.",style:o.style,fromFeedback:true}); }
+    clearInterval(tick); fbBusy=false;
+    if(!made.length){ sayFb("The AI didn't send back a design. Try saying it another way.","err"); save(); render(); return; }
+    const reply=String(out.reply||"").trim();
+    st.feedback=(Array.isArray(st.feedback)?st.feedback:[]).concat({text,reply}).slice(-6);
+    const old=(st.options||[]), oldFb=old.filter(o=>o.fromFeedback).slice(0,6-made.length);
+    st.options=made.concat(old.filter(o=>!o.fromFeedback||oldFb.includes(o)));
+    const wasChosen=!!st.chosen; fbDraft="";
+    sayFb((reply?reply+" ":"")+made.length+" revised design"+(made.length>1?"s are":" is")+" first in the list"+(wasChosen?", and “"+made[0].name+"” is now on your cards.":". Pick one to use it.")+cutNote,"okc");
+    if(wasChosen) await applyStyleOption(made[0]); else{ save(); render(); }
+  }catch(e){ clearInterval(tick); fbBusy=false; sayFb("Couldn't redo the designs: "+((e&&e.message)||"AI error")+". Your feedback is still in the box — try again.","err"); render(); }
+}
+function feedbackPanel(){
+  const st=sty(), opts=st.options||[]; if(!opts.length) return null;
+  if(fbAbout&&!opts.some(o=>o.name===fbAbout)) fbAbout="";
+  const ta=h("textarea",{rows:3,style:"width:100%;margin-top:8px",placeholder:"Say what's wrong and what you want. For example: “Too plain and the plate is too dark. I want a torn-paper strip like my reference, red text, smaller, bottom left.”","aria-label":"Feedback for the AI",disabled:fbBusy},fbDraft);
+  ta.value=fbDraft; ta.addEventListener("input",e=>{ fbDraft=e.target.value; });
+  const go=()=>redoWithFeedback(ta.value,fbAbout);
+  ta.addEventListener("keydown",e=>{ if(e.key==="Enter"&&(e.metaKey||e.ctrlKey)){ e.preventDefault(); go(); } });
+  const sel=h("select",{"aria-label":"Which design the feedback is about",disabled:fbBusy,onchange:e=>{ fbAbout=e.target.value; }},[h("option",{value:""},"All the designs")].concat(opts.slice(0,8).map(o=>h("option",{value:o.name,selected:fbAbout?fbAbout===o.name:false},o.name+(st.chosen===o.name?" (in use)":"")))));
+  const hist=Array.isArray(st.feedback)?st.feedback:[];
+  return h("div",{style:"margin-top:12px;padding:10px 12px;border-radius:10px;background:var(--fill)"},
+    h("div",{class:"row"},h("b",null,"Not right? Tell the AI"),h("span",{class:"note"},"It redoes the designs with what you say, and keeps the old ones below.")),
+    ta,
+    h("div",{class:"row",style:"margin-top:8px"},h("span",{class:"note"},"About"),sel,h("button",{class:"btn primary small",disabled:fbBusy||styleBusy||refBusy,onclick:go},fbBusy?"Redoing…":"Redo with my feedback")),
+    h("p",{class:fbNoteCls,id:"fbMsg",style:"margin:6px 0 0"},fbNote),
+    hist.length?h("details",{class:"more",style:"margin-top:6px"},h("summary",null,"Earlier feedback ("+hist.length+")"),h("div",{style:"font-size:14px;margin-top:6px"},hist.slice().reverse().map(x=>h("div",{style:"margin:6px 0"},h("div",null,h("b",null,"You: "),x.text),x.reply?h("div",{class:"note"},"AI: "+x.reply):null))),
+      h("button",{class:"btn ghost small",onclick:()=>{ st.feedback=[]; save(); render(); }},"Forget earlier feedback")):null);
+}
 function studyPanel(){
   const sd=sty().study; if(!sd||!(sd.artStyle||sd.uiLook||sd.lettering)) return null;
   const row=(lab,v)=>v?h("div",{style:"margin:2px 0"},h("b",null,lab+": "),v):null;
@@ -2320,12 +2439,12 @@ function styleOptionTiles(sample){
   const f=(S.shots.map(s=>s.selected&&s.selected!=="none"?frameById(s.selected):null).find(x=>x&&x.dataUrl))||S.frames.find(x=>x.dataUrl);
   return h("div",{style:"display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;margin-top:12px"},opts.map(o=>{
     const on=st.chosen===o.name, cv=h("canvas",{width:640,height:360,style:"width:100%;display:block;border-radius:6px;background:#08071A"});
-    const os=Object.assign({},st,o.style,{_dx:0,_dy:0,_sc:1}); if(st.customFont) os.font=st.customFont.name;
+    const os=Object.assign({},st,o.style,{_dx:0,_dy:0,_sc:1}); if(st.customFont&&!o.ownFont) os.font=st.customFont.name;
     (async()=>{ try{ await ensureFont(Object.assign({},os,{mode:"design"})); }catch(e){} const x=cv.getContext("2d");
       if(f){ try{ const im=await loadImg(f.dataUrl), sc=Math.max(640/im.width,360/im.height); x.drawImage(im,(640-im.width*sc)/2,(360-im.height*sc)/2,im.width*sc,im.height*sc); }catch(e){} }
       designDraw(x,os.upper?sample.toUpperCase():sample,os,640,360); })();
     return h("button",{type:"button","aria-pressed":on?"true":"false",onclick:()=>applyStyleOption(o),style:"text-align:left;padding:8px;border-radius:10px;cursor:pointer;background:var(--paper);border:2px solid "+(on?"var(--indigo)":"transparent")+";box-shadow:0 1px 3px rgba(0,0,0,.12);font:inherit;color:inherit"},
-      cv,h("div",{class:"row",style:"margin-top:8px;gap:6px"},h("b",null,o.name),o.recommended?h("span",{class:"chip",style:"background:var(--lav);color:var(--indigo)"},"AI pick"):null,on?h("span",{class:"chip",style:"background:var(--indigo);color:#fff"},"Used on all cards"):null),
+      cv,h("div",{class:"row",style:"margin-top:8px;gap:6px"},h("b",null,o.name),o.recommended?h("span",{class:"chip",style:"background:var(--lav);color:var(--indigo)"},"AI pick"):null,o.fromFeedback?h("span",{class:"chip",style:"background:var(--lav);color:var(--indigo)"},"Revised"):null,on?h("span",{class:"chip",style:"background:var(--indigo);color:#fff"},"Used on all cards"):null),
       h("div",{class:"note",style:"margin-top:4px"},o.why)); }));
 }
 /* On-screen text written by the AI for every card slot; the editor picks which lines to take. */
@@ -2436,6 +2555,7 @@ function stepSupers(){
       refPanel(),
       studyPanel(),
       styleOptionTiles("Lower third text"),
+      feedbackPanel(),
       msg,
       h("details",{class:"more",style:"margin-top:12px"},h("summary",null,"Fine-tune the chosen style"),
       h("div",{class:"grid2",style:"margin-top:10px;grid-template-columns:repeat(auto-fill,minmax(180px,1fr))"},
@@ -2928,7 +3048,7 @@ async function buildBriefPayload(withAudio){
   const p=S.project, sh=shr(), st=sty();
   const tracks=(S.tracks||[]).filter(t=>(t.url||t.name)&&!/⚠/.test(t.notes||"")&&t.source!=="Developer suggestion");
   const out={game:p.game||"Untitled",message:sh.message,uploadLink:sh.uploadLink,deadline:sh.deadline,contact:sh.contact,
-    summary:sh.summary,captureList:sh.captureList||[],style:Object.assign({},st,{refs:undefined,refLook:undefined,refElements:undefined,refCut:undefined,gameRead:undefined}),cuts:[],music:{tracks:[]}};
+    summary:sh.summary,captureList:sh.captureList||[],style:Object.assign({},st,{refs:undefined,refLook:undefined,refElements:undefined,refCut:undefined,gameRead:undefined,feedback:undefined}),cuts:[],music:{tracks:[]}};
   for(const t of tracks){ let audio=t.previewUrl||null; if(!audio&&withAudio){ try{ audio=await makeAudioPreview(t); }catch(e){ audio=null; } } out.music.tracks.push({source:t.source,name:t.name,url:t.url,mood:t.mood,energy:t.energy,fitsCut:t.fitsCut||"",audio}); }
   for(const c of cuts()){
     const list=shotsOf(c), shots=[]; let prev=null, n=0;
