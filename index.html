@@ -580,6 +580,68 @@ async function connectFiles(files){
   return {matched,added,total:vids.length};
 }
 const playable=()=>S.sources.filter(x=>canPlay(x)&&!x.error);
+/* ---------- game folder: one Drive link → footage, screenshots, music and fonts ---------- */
+const FONT_RE=/\.(ttf|otf|woff2?)$/i;
+const gf=()=>S.project.gameFolder||null;
+async function walkFolder(id,path="",depth=0,acc=[]){ if(depth>3||acc.length>=800) return acc; const files=await listFolder(id); for(const f of files){ if(f.mimeType==="application/vnd.google-apps.folder") await walkFolder(f.id,path+"/"+f.title,depth+1,acc); else acc.push(Object.assign({path},f)); } return acc; }
+async function driveFile(id,mime){ const buf=await (await gfetch(DAPI+"/files/"+id+"?alt=media&supportsAllDrives=true")).arrayBuffer(); return {buf,dataUrl:"data:"+(mime||"application/octet-stream")+";base64,"+b64(buf)}; }
+async function loadGameFont(f){
+  const mime=/\.otf$/i.test(f.name)?"font/otf":/\.woff2$/i.test(f.name)?"font/woff2":/\.woff$/i.test(f.name)?"font/woff":"font/ttf";
+  const {buf,dataUrl}=await driveFile(f.id,mime), nm=/\.(ttf|otf)$/i.test(f.name)?fontNames(buf):{}, base=f.name.replace(/\.[^.]+$/,"");
+  const cf={name:(nm.full||nm.family||base).replace(/[^\w\- ]+/g," ").trim()||"Game font",ps:nm.ps||base.replace(/\s+/g,""),data:dataUrl,file:f.name,fromGame:f.id};
+  await addCustomFont(cf); const st=sty(); st.customFont=cf; st.font=cf.name; save(); return cf;
+}
+async function scanGameFolder(link,say){
+  const id=driveIdFrom(link); if(!id||linkKind(link)!=="drive-folder") throw new Error("Paste a Google Drive folder link (drive.google.com/drive/folders/…).");
+  if(!MCP) throw new Error("Sign in with Google first.");
+  say("Reading the folder…");
+  let name="Game folder"; try{ name=(await MCP.callTool(DRIVE,"get_meta",{fileId:id})).payload.title||name; }catch(e){}
+  const all=await walkFolder(id), nm=f=>f.title||"", mt=f=>f.mimeType||"";
+  const vids=all.filter(f=>/^video\//.test(mt(f))||/\.(mp4|mov|m4v|webm|mkv)$/i.test(nm(f)));
+  const imgs=all.filter(f=>(/^image\/(png|jpe?g|webp)/.test(mt(f))||/\.(png|jpe?g|webp)$/i.test(nm(f)))&&!vids.includes(f));
+  const auds=all.filter(f=>(AUDIO_RE.test(mt(f))||AUDIO_RE.test(nm(f)))&&!vids.includes(f));
+  const fonts=all.filter(f=>FONT_RE.test(nm(f))||/^font\//.test(mt(f))).map(f=>({id:f.id,name:f.title,size:f.fileSize?Number(f.fileSize):null}));
+  let nv=0, pulled=0, linked=0, fontUsed="", fontErr="";
+  for(const v of vids){ if(S.sources.some(s=>s.driveId===v.id)) continue; S.sources.push({id:uid(),kind:"link",linkType:"Drive video",name:v.title,url:v.viewUrl,driveId:v.id,mime:v.mimeType||"video/mp4",size:v.fileSize?Number(v.fileSize):null}); nv++; }
+  // Gameplay screenshots are pulled in so the AI can see them; logos, capsules and key art are only linked.
+  const art=f=>/logo|icon|capsule|banner|key[ _-]?art|header|thumb|cover|library|hero/i.test(f.path+"/"+nm(f)), shotDir=f=>/screens?hots?|screens\b|stills/i.test(f.path);
+  const order=imgs.slice().sort((a,b)=>(art(a)-art(b))||(shotDir(b)-shotDir(a)));
+  for(const x of order){
+    if(S.sources.some(s=>s.driveId===x.id)) continue;
+    if(pulled<16&&!art(x)&&(!x.fileSize||Number(x.fileSize)<25e6)){
+      say("Pulling in screenshot "+(pulled+1)+"…");
+      try{ const {dataUrl}=await driveFile(x.id,x.mimeType||"image/png"); S.sources.push({id:uid(),kind:"image",name:x.title,thumb:await dataUrlToThumb(dataUrl,640),driveId:x.id,driveUrl:x.viewUrl}); pulled++; continue; }catch(e){}
+    }
+    S.sources.push({id:uid(),kind:"link",linkType:"Drive image",name:x.title,url:x.viewUrl,driveId:x.id}); linked++;
+  }
+  if(fonts.length){ const st=sty(); if(st.customFont&&!st.customFont.fromGame) fontUsed="";
+    else{ const pick=fonts.filter(f=>!f.size||f.size<1.5e6).sort((a,b)=>(/bold|black|heavy|display|title/i.test(b.name)-/bold|black|heavy|display|title/i.test(a.name)))[0];
+      if(pick){ say("Loading the game's font…"); try{ fontUsed=(await loadGameFont(pick)).name; }catch(e){ fontErr=(e&&e.message)||"couldn't load it"; } } else fontErr="the font files are too large to load"; } }
+  if(auds.length){ const L=lib(); L.folderId=id; L.folderName=name; L.files=[]; L.msg=""; S.project.musicAuto=false; }
+  S.project.gameFolder={id,name,url:link,fonts,fontUsed,fontErr,counts:{videos:vids.length,newVideos:nv,images:imgs.length,pulled,linked,audio:auds.length,fonts:fonts.length},scannedAt:new Date().toISOString()};
+  save(); return S.project.gameFolder;
+}
+function gameFolderPanel(){
+  const g=gf(), c=g&&g.counts;
+  const inp=h("input",{type:"text",placeholder:"Paste the game's Google Drive folder link",value:g?g.url:"",style:"flex:1;min-width:240px"});
+  const msg=h("p",{class:"note"},g?"":"One link. The tool looks inside it, and its sub-folders, for footage, screenshots, music and fonts.");
+  const scan=async e=>{ const b=e.currentTarget; b.disabled=true; msg.className="note";
+    try{ await scanGameFolder(inp.value.trim(),t=>{ msg.textContent=t; }); render(); }
+    catch(err){ msg.textContent=err&&err.code?mcpErr(err):((err&&err.message)||"Couldn't read the folder."); msg.className="err"; b.disabled=false; } };
+  inp.addEventListener("keydown",e=>{ if(e.key==="Enter"&&MCP){ e.preventDefault(); btn.click(); } });
+  const btn=h("button",{class:"btn primary",disabled:!MCP,onclick:scan},g?"Scan again":"Scan folder");
+  const line=(label,text)=>h("li",{style:"margin:2px 0"},h("b",null,label+": "),text);
+  return h("div",{class:"panel",style:"margin-bottom:14px"},
+    h("div",{class:"row"},h("b",null,"Game folder"),g?h("span",{class:"counter"},g.name):null),
+    h("div",{class:"row",style:"margin-top:8px"},inp,btn),
+    !MCP?h("p",{class:"err"},"Sign in with Google (left panel) so the tool can read the folder."):null,
+    msg,
+    c?h("ul",{style:"margin:6px 0 0;padding-left:18px;font-size:14px"},
+      line("Footage",c.videos?c.videos+" clip(s) linked — they stream from Drive":"none found"),
+      line("Screenshots",c.images?(c.pulled+" pulled in for the AI to see"+(c.linked?", "+c.linked+" more linked":"")):"none found"),
+      line("Music",c.audio?c.audio+" track(s) — the best one is picked on the Music step":"none found — Envato tracks are suggested on the Music step"),
+      line("Fonts",c.fonts?(g.fontUsed?g.fontUsed+" is used for the on-screen text"+(c.fonts>1?" ("+c.fonts+" found — switch on the Supers step)":""):(g.fontErr?c.fonts+" found, but "+g.fontErr:c.fonts+" found — your uploaded font is kept")):"none found — the look is matched from the game's frames")):null);
+}
 function linkPanel(){
   const ta=h("textarea",{rows:3,placeholder:"Drive file or folder links, one per line"});
   const msg=h("p",{class:"note"},"Drive clips stream — nothing downloads.");
@@ -604,7 +666,8 @@ function stepSources(){
   ));
   return [
     h("h1",null,"Footage"),
-    h("p",{class:"lede"},"Add clips or Drive links."),
+    h("p",{class:"lede"},"Link the game folder, or add clips yourself."),
+    gameFolderPanel(),
     drop,input,
     linkPanel(),
     S.sources.length?h("div",{class:"srcs"},cards):h("p",{class:"note",style:"margin-top:16px"},"No footage yet — you can still plan from the brief."),
@@ -1368,27 +1431,68 @@ async function previewTrack(t,box){
     box.replaceChildren(h("audio",{controls:true,autoplay:true,src:url,style:"width:100%"}));
   }catch(e){ box.replaceChildren(h("span",{class:"err"},(e&&e.code?mcpErr(e):"Couldn't load this file"+(t.size&&t.size>2e7?" — it's large; open it in Drive instead.":".")))); }
 }
+/* ---------- music, automatic: best track from the game folder + the 3 best Envato tracks for the direction ---------- */
+async function envatoSearch(q){ const t=await token(); const r=await fetch("/api/envato?q="+encodeURIComponent(q),{headers:{Authorization:"Bearer "+t}}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||("Envato search failed ("+r.status+")")); return j.items||[]; }
+async function envatoBytes(url){ const t=await token(); const r=await fetch("/api/envato?preview="+encodeURIComponent(url),{headers:{Authorization:"Bearer "+t}}); if(!r.ok) throw new Error("preview "+r.status); return r.arrayBuffer(); }
+const musicCtx=()=>"PROJECT\n"+projectText()+"\n\nTRAILERS\n"+cuts().map(c=>cutLabel(c)+" "+(S.project.durations[c]||"")+" · "+shotsOf(c).length+" shots").join("\n")+(S.music.length?"\n\nMUSIC DIRECTION\n"+S.music.map(m=>(m.option||"")+": "+[m.direction,m.mood,m.energy].filter(Boolean).join(" / ")).join("\n"):"");
+async function findEnvato(say){
+  const ctx=musicCtx();
+  say("Working out what to search for on Envato…");
+  const kw=await SAMPLE.json("Answer with valid JSON only.\n"+ctx+'\n\nGive 3 different Envato Elements music searches that match the music direction and the brief\'s tone. Each is 2-3 plain words: a genre or instrument plus a mood (e.g. "dark industrial trailer", "playful chiptune", "epic orchestral build"). No game names. Return ONLY JSON: {"envato":[{"terms":""}]}',{modelTier:"quick",cache:false});
+  const cands=[], seen=new Set(); let lastErr=null;
+  for(const e of (kw.envato||[]).slice(0,3)){ const q=String((e&&e.terms)||"").trim(); if(!q) continue; say('Searching Envato for "'+q+'"…');
+    try{ (await envatoSearch(q)).slice(0,14).forEach(it=>{ if(!seen.has(it.url)){ seen.add(it.url); cands.push(Object.assign({q},it)); } }); }catch(err){ lastErr=err; } }
+  if(!cands.length) throw lastErr||new Error("Envato returned no tracks.");
+  const row=(it,i,a)=>"E"+(i+1)+" | "+it.title+" | by "+it.author+" | "+(it.duration?tc(it.duration):"?")+" | "+(it.bpm?it.bpm+" bpm":"")+' | search "'+it.q+'"'+(a&&!a.skipped?" | dynamics "+a.range+" dB | energy curve "+(a.curve||[]).join(",")+" | biggest moment at "+tc(a.peakAt)+" | quiet intro "+a.intro+"s":"");
+  let pool=cands;
+  if(pool.length>8){ say("Shortlisting "+pool.length+" Envato tracks…");
+    const r=await SAMPLE.json("Answer with valid JSON only.\n"+ctx+"\n\nENVATO TRACKS\n"+pool.map((it,i)=>row(it,i)).join("\n")+'\n\nPick the 8 that best match the music direction by title, tempo and length (a trailer bed must be at least as long as the trailer). Return ONLY JSON: {"ids":["E1"]}',{modelTier:"quick",cache:false});
+    const keep=[...new Set((r.ids||[]).map(s=>Number(String(s).replace(/\D/g,""))-1))].map(i=>pool[i]).filter(Boolean); pool=(keep.length>=3?keep:pool).slice(0,8); }
+  const meas=[]; for(let i=0;i<pool.length;i++){ say("Listening to Envato track "+(i+1)+"/"+pool.length+": "+pool[i].title); try{ meas.push(await analyzeAudio(await envatoBytes(pool[i].preview))); }catch(e){ meas.push({skipped:true}); } }
+  say("Choosing the 3 best Envato tracks…");
+  const r=await SAMPLE.json("Answer with valid JSON only.\nYou are a trailer editor choosing music. Judge fit against the music direction, the brief's tone and the trailer lengths, using each track's title, tempo, length and measured energy curve and biggest moment. A good trailer bed builds, has a clear peak, and is long enough. Don't invent what a track sounds like beyond this data.\n"+ctx+"\n\nENVATO TRACKS\n"+pool.map((it,i)=>row(it,i,meas[i])).join("\n")+'\n\nPick exactly 3, best first, different from each other. startAt = where to start the track so its biggest moment lands near the end of the trailer. Return ONLY JSON: {"picks":[{"id":"E1","why":"one short sentence","mood":"2-3 words","energy":"low|medium|high","startAt":"0:00","fitsCut":"'+cuts().map(cutLabel).concat(cuts().length>1?["Both"]:[]).join("|")+'"}]}',{modelTier:"default",cache:false});
+  const picks=[]; (r.picks||[]).forEach(p=>{ const i=Number(String(p.id).replace(/\D/g,""))-1; if(pool[i]&&picks.length<3&&!picks.some(x=>x.it===pool[i])) picks.push({p,it:pool[i],a:meas[i]}); });
+  pool.forEach((it,i)=>{ if(picks.length<3&&!picks.some(x=>x.it===it)) picks.push({p:{},it,a:meas[i]}); });
+  S.tracks=(S.tracks||[]).filter(t=>t.locked||t.source!=="Envato Elements");
+  picks.forEach(({p,it,a},i)=>S.tracks.push({id:uid(),source:"Envato Elements",rank:i+1,name:it.title+(it.author?" — "+it.author:""),url:it.url,previewUrl:it.preview,search:it.q,mood:p.mood||"",energy:p.energy||"",startAt:p.startAt||"0:00",fitsCut:p.fitsCut||"",
+    notes:[p.why,[it.bpm?it.bpm+" bpm":"",it.duration?tc(it.duration):"",a&&!a.skipped?"peak at "+tc(a.peakAt):""].filter(Boolean).join(" · "),"Envato preview (watermarked). License it on Envato before the edit."].filter(Boolean).join("\n")}));
+  save(); return picks.length;
+}
+let musicBusy=false;
+async function autoMusic(){
+  if(musicBusy||!SAMPLE) return; musicBusy=true; S.project.musicAuto=true; render();
+  const say=t=>{ trackMsg=t; const el=$("#trackMsg"); if(el) el.textContent=t; }, out=[];
+  const L=lib();
+  if(L.folderId&&MCP){ say("Picking the best music from "+L.folderName+"…"); await scanLibrary({},{set textContent(v){ say(v); }});
+    const n=(S.tracks||[]).filter(t=>t.source==="Drive library").length; out.push(n?"Game folder: picked "+n+", best first.":"Game folder: "+(L.msg||"no usable music.")); }
+  else out.push(gf()?"Game folder: no music in it.":"No game folder linked — add one on the Footage step to use the game's own music.");
+  try{ const n=await findEnvato(say); out.push("Envato: "+n+" track(s) matched to the direction."); }
+  catch(e){ out.push("Envato: "+((e&&e.message)||"search failed")+" Use Add Envato track to paste links instead."); }
+  musicBusy=false; trackMsg=out.join(" "); save(); render();
+}
 const goodTracks=()=>S.tracks.filter(t=>t.url).length;
 function stepMusic(){
   const fld=(m,k,label,area)=>{ const el=area?h("textarea",{rows:2}):h("input",{type:"text"}); el.value=m[k]||""; el.addEventListener("input",e=>{m[k]=e.target.value; save();}); return h("label",{class:"f"},label,el); };
   const n=goodTracks();
+  if(!S.project.musicAuto&&!musicBusy&&SAMPLE&&GTOKEN&&S.shots.length) setTimeout(autoMusic,60);
   return [
     h("h1",null,"Music"),
-    h("p",{class:"lede"},"At least two tracks."),
+    h("p",{class:"lede"},"The best track from the game folder, plus three from Envato."),
     musicLibraryPanel(),
     h("div",{class:"panel"},
       h("div",{class:"row"},h("b",null,"Tracks"),h("span",{class:"counter"+(n<2?" over":"")},n+" / 2 tracks picked"),h("span",{class:"spacer"}),
-        h("button",{class:"btn",disabled:!SAMPLE||findingTracks,onclick:findTracks},findingTracks?"Searching…":"Search all of Drive + Envato"),
+        h("button",{class:"btn primary",disabled:!SAMPLE||musicBusy,onclick:autoMusic},musicBusy?"Finding music…":"Find music (game folder + Envato)"),
         h("button",{class:"btn small",onclick:()=>{S.tracks.push({id:uid(),source:"Envato Elements",name:"",url:"",search:"",searchUrl:"",mood:"",energy:"",notes:""}); save(); render();}},"Add Envato track"),
         h("button",{class:"btn small",onclick:()=>{S.tracks.push({id:uid(),source:"Google Drive",name:"",url:"",mood:"",energy:"",notes:""}); save(); render();}},"Add Drive track")),
-      trackMsg?h("p",{class:"note"},trackMsg):null,
-      !MCP?h("p",{class:"note"},"Sign in with Google to search your Drive for tracks. Envato searches work either way."):null,
-      h("p",{class:"note"},"Envato: open the search, pick a track, paste its link."),
+      h("p",{class:"note",id:"trackMsg"},trackMsg||""),
+      !MCP?h("p",{class:"note"},"Sign in with Google to find music."):null,
+      h("p",{class:"note"},"Envato tracks are found and linked automatically, and play on the developer page. To add one yourself, paste its link."),
       S.tracks.map((t,i)=>{ const prev=h("div",{style:"margin-top:8px"});
         return h("div",{class:"panel",style:"margin-top:12px"},
           h("div",{class:"row"},h("span",{class:"chip",style:"background:var(--lav);color:var(--indigo)"},t.source),(t.chosenFor||[]).map(l=>h("span",{class:"chip",style:"background:var(--indigo);color:#fff"},"Chosen for "+l)),t.chosen?h("span",{class:"chip",style:"background:var(--indigo);color:#fff"},"Chosen"):null,t.label?h("b",null,t.label):null,h("span",{class:"spacer"}),
             t.searchUrl?h("a",{class:"btn small",href:t.searchUrl,target:"_blank",rel:"noopener"},"Search Envato: "+t.search):null,
-            t.driveId?h("button",{class:"btn small",disabled:!MCP,onclick:e=>playTrack(t,e.currentTarget)},"▶"):null,
+            t.rank===1&&t.source==="Drive library"?h("span",{class:"chip",style:"background:var(--indigo);color:#fff"},"Best from the game folder"):null,
+            t.driveId||t.previewUrl?h("button",{class:"btn small",disabled:!!t.driveId&&!MCP,"aria-label":"Play "+(t.name||"track"),onclick:e=>playTrack(t,e.currentTarget)},"▶"):null,
             t.url?h("a",{class:"btn small",href:t.url,target:"_blank",rel:"noopener"},"Open"):null,
             h("button",{class:"btn ghost small",onclick:()=>{S.tracks.splice(i,1); save(); render();}},"Remove")),
           prev,
@@ -1802,8 +1906,8 @@ Pick ONE font from this list only, the closest to the game's own lettering: ${FO
 Guide: pixel art → Pixelify Sans, Press Start 2P, Silkscreen. Sci-fi or tech → Orbitron, Audiowide, Exo 2, Russo One. Horror or grim → Creepster, Special Elite. Fantasy or historical → Cinzel, Cormorant Garamond, Playfair Display. Loud action or arcade → Bebas Neue, Anton, Bungee, Archivo Black, Rubik Mono One. Friendly or cosy → Poppins, Righteous, Montserrat.
 Lower thirds sit over gameplay and must not hide the action. Title cards are full-screen statements. The end card holds the title, date and call to action.
 Return ONLY JSON: {"artStyle":"3-6 words","font":"","weight":700,"upper":true,"tracking":0.06,"size":84,"text":"#RRGGBB","plate":"${PLATES.join("|")}","plateColor":"#RRGGBB","plateOpacity":0.85,"accent":"#RRGGBB","position":"${POSITIONS.join("|")}","shadow":true,"titleCard":${tj},"endCard":${tj},"why":"one sentence naming what in the game this look comes from"}`,{images:sheets,modelTier:sheets?"default":"quick",cache:false});
-    const st=sty();
-    if(FONT_CHOICES.includes(out.font)) st.font=out.font;
+    const st=sty(), gameFont=st.customFont&&st.customFont.fromGame?st.customFont.name:"";
+    if(gameFont) st.font=gameFont; else if(FONT_CHOICES.includes(out.font)) st.font=out.font;
     const hexOk=v=>/^#[0-9a-f]{6}$/i.test(v||"");
     ["text","plateColor","accent"].forEach(k=>{ if(hexOk(out[k])) st[k]=out[k].toUpperCase(); });
     if(PLATES.includes(out.plate)) st.plate=out.plate; if(POSITIONS.includes(out.position)) st.position=out.position;
@@ -1818,7 +1922,7 @@ Return ONLY JSON: {"artStyle":"3-6 words","font":"","weight":700,"upper":true,"t
     const types=freshStyle().types;
     [["title",out.titleCard],["end",out.endCard]].forEach(([k,o])=>{ if(!o) return; if(POSITIONS.includes(o.position)) types[k].position=o.position; if(PLATES.includes(o.plate)) types[k].plate=o.plate; if(typeof o.size==="number"&&isFinite(o.size)) types[k].size=Math.min(200,Math.max(48,o.size)); });
     st.types=types; st.mode="design";
-    st.why=[out.artStyle,out.why].filter(Boolean).join(" — ")+(pal?"":" (from the brief only — add stills for a closer match)"); save(); render();
+    st.why=[out.artStyle,out.why].filter(Boolean).join(" — ")+(gameFont?" Font: "+gameFont+", from the game folder.":"")+(pal?"":" (from the brief only — add stills for a closer match)"); save(); render();
   }catch(e){ msg.textContent="Couldn't suggest a look: "+((e&&e.message)||"unknown error"); msg.className="err"; btn.disabled=false; }
 }
 /* On-screen text written by the AI for every card slot; the editor picks which lines to take. */
@@ -1905,7 +2009,8 @@ function stepSupers(){
       h("div",{class:"row"},h("b",null,"Look"),st.why?h("span",{class:"note"},st.why):null,h("span",{class:"spacer"}),h("button",{class:"btn primary small",disabled:!SAMPLE,onclick:e=>suggestStyle(e.currentTarget,msg)},"Match the game's look"),h("button",{class:"btn small",onclick:()=>{ S.style=freshStyle(); save(); render(); }},"Reset")),
       msg,
       h("div",{class:"grid2",style:"margin-top:10px;grid-template-columns:repeat(auto-fill,minmax(180px,1fr))"},
-        h("label",{class:"f"},"Font",selectOf("font",st.customFont?[st.customFont.name,...FONT_CHOICES]:FONT_CHOICES),h("button",{class:"btn ghost small",style:"align-self:flex-start;padding:2px 0",onclick:()=>fontUploader(cf=>{ st.customFont=cf; st.font=cf.name; save(); render(); })},"Upload font file")), fld("Size",range("size",36,160,2)), fld("Letter spacing",range("tracking",-0.05,0.3,0.01)),
+        h("label",{class:"f"},"Font",selectOf("font",st.customFont?[st.customFont.name,...FONT_CHOICES]:FONT_CHOICES),h("button",{class:"btn ghost small",style:"align-self:flex-start;padding:2px 0",onclick:()=>fontUploader(cf=>{ st.customFont=cf; st.font=cf.name; save(); render(); })},"Upload font file"),
+          gf()&&gf().fonts&&gf().fonts.length?(()=>{ const sel=h("select",{"aria-label":"Font from the game folder",onchange:async e=>{ const f=gf().fonts.find(x=>x.id===e.target.value); if(!f) return; try{ await loadGameFont(f); gf().fontUsed=st.customFont.name; }catch(err){ alert("Couldn't load that font: "+((err&&err.message)||err)); } render(); }},[h("option",{value:""},"From the game folder…"),...gf().fonts.map(f=>h("option",{value:f.id,selected:!!(st.customFont&&st.customFont.fromGame===f.id)},f.name))]); return sel; })():null), fld("Size",range("size",36,160,2)), fld("Letter spacing",range("tracking",-0.05,0.3,0.01)),
         fld("Text colour",color("text")), fld("Plate",selectOf("plate",PLATES)), fld("Plate colour",color("plateColor")),
         fld("Plate opacity",range("plateOpacity",0,1,0.05)), fld("Accent",color("accent")), fld("Position",selectOf("position",POSITIONS)),
         h("div",{class:"f"},"Options",check("upper","ALL CAPS"),check("shadow","Drop shadow"))),
@@ -2385,7 +2490,7 @@ async function buildBriefPayload(withAudio){
   const tracks=(S.tracks||[]).filter(t=>(t.url||t.name)&&!/⚠/.test(t.notes||"")&&t.source!=="Developer suggestion");
   const out={game:p.game||"Untitled",message:sh.message,uploadLink:sh.uploadLink,deadline:sh.deadline,contact:sh.contact,
     summary:sh.summary,captureList:sh.captureList||[],style:st,cuts:[],music:{tracks:[]}};
-  for(const t of tracks){ let audio=null; if(withAudio){ try{ audio=await makeAudioPreview(t); }catch(e){ audio=null; } } out.music.tracks.push({source:t.source,name:t.name,url:t.url,mood:t.mood,energy:t.energy,fitsCut:t.fitsCut||"",audio}); }
+  for(const t of tracks){ let audio=t.previewUrl||null; if(!audio&&withAudio){ try{ audio=await makeAudioPreview(t); }catch(e){ audio=null; } } out.music.tracks.push({source:t.source,name:t.name,url:t.url,mood:t.mood,energy:t.energy,fitsCut:t.fitsCut||"",audio}); }
   for(const c of cuts()){
     const list=shotsOf(c), shots=[]; let prev=null, n=0;
     for(let i=0;i<list.length;i++){ const s=list[i]; const sc=Number(s.scene)||1; if(sc!==prev){ n=0; prev=sc; } n++;
@@ -2608,6 +2713,7 @@ async function playTrack(t,btn){
     let src;
     if(window.TSG_SERVER&&t.driveId){ await token(); await swReady(); await sendTokenToSW(); src="/drive-stream/"+t.driveId+(t.size?"?size="+t.size:""); }
     else if(t.driveId){ src=URL.createObjectURL(new Blob([await audioBytes(t.driveId)],{type:t.mime||"audio/mpeg"})); }
+    else if(t.previewUrl) src=t.previewUrl;
     else throw new Error("no audio");
     libAudio=new Audio(src); libAudio.addEventListener("ended",()=>{ btn.textContent="▶"; });
     const st=parseTc(t.startAt||"0:00")||0;
