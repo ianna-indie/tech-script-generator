@@ -1565,7 +1565,9 @@ async function autoMusic(){
   catch(e){ out.push("Envato couldn't be searched automatically: "+((e&&e.message)||"search failed.")+(e&&e.links?" The searches are ready in the Envato tracks box — open one, click your Grab Envato tracks bookmark, then Paste from Envato.":" Use Add Envato track to paste a link instead.")); }
   musicBusy=false; trackMsg=out.join(" "); save(); render();
 }
-const goodTracks=()=>S.tracks.filter(t=>t.url).length;
+const goodTracks=()=>S.tracks.filter(t=>t.url&&!t.hide).length;
+/* Tracks the developer will see: the editor ticks which ones to suggest. */
+const devTrack=t=>!t.hide&&!!(t.url||t.name)&&!/⚠/.test(t.notes||"")&&t.source!=="Developer suggestion";
 function stepMusic(){
   const fld=(m,k,label,area)=>{ const el=area?h("textarea",{rows:2}):h("input",{type:"text"}); el.value=m[k]||""; el.addEventListener("input",e=>{m[k]=e.target.value; save();}); return h("label",{class:"f"},label,el); };
   const n=goodTracks();
@@ -1582,9 +1584,13 @@ function stepMusic(){
       h("p",{class:"note",id:"trackMsg"},trackMsg||""),
       !MCP?h("p",{class:"note"},"Sign in with Google to find music."):null,
       envatoGrabPanel(),
+      S.tracks.length?h("div",{class:"row",style:"margin-top:10px"},h("b",null,"On the developer page: "+S.tracks.filter(devTrack).length+" of "+S.tracks.length+" track(s)"),h("span",{class:"note"},"Tick the tracks you want to suggest. Unticked ones stay here but the developer doesn't see them."),h("span",{class:"spacer"}),
+        h("button",{class:"btn ghost small",onclick:()=>{ S.tracks.forEach(t=>t.hide=false); save(); render(); }},"Suggest all"),h("button",{class:"btn ghost small",onclick:()=>{ S.tracks.forEach(t=>t.hide=true); save(); render(); }},"Suggest none")):null,
       S.tracks.map((t,i)=>{ const prev=h("div",{style:"margin-top:8px"});
-        return h("div",{class:"panel",style:"margin-top:12px"},
-          h("div",{class:"row"},h("span",{class:"chip",style:"background:var(--lav);color:var(--indigo)"},t.source),(t.chosenFor||[]).map(l=>h("span",{class:"chip",style:"background:var(--indigo);color:#fff"},"Chosen for "+l)),t.chosen?h("span",{class:"chip",style:"background:var(--indigo);color:#fff"},"Chosen"):null,t.label?h("b",null,t.label):null,h("span",{class:"spacer"}),
+        const cant=t.source==="Developer suggestion"?"Suggested by the developer":/⚠/.test(t.notes||"")?"Flagged — not shown until the ⚠ note is removed":!(t.url||t.name)?"Needs a name or link first":"";
+        const tick=h("input",{type:"checkbox",checked:!t.hide&&!cant,disabled:!!cant,"aria-label":"Suggest "+(t.name||"this track")+" to the developer"}); tick.addEventListener("change",e=>{ t.hide=!e.target.checked; save(); render(); });
+        return h("div",{class:"panel",style:"margin-top:12px"+(devTrack(t)?"":";opacity:.62")},
+          h("div",{class:"row"},h("label",{class:"row",style:"font-size:14px;gap:6px;cursor:pointer",title:cant||"Show this track on the developer page"},tick,cant||(t.hide?"Not suggested":"Suggest to developer")),h("span",{class:"chip",style:"background:var(--lav);color:var(--indigo)"},t.source),(t.chosenFor||[]).map(l=>h("span",{class:"chip",style:"background:var(--indigo);color:#fff"},"Chosen for "+l)),t.chosen?h("span",{class:"chip",style:"background:var(--indigo);color:#fff"},"Chosen"):null,t.label?h("b",null,t.label):null,h("span",{class:"spacer"}),
             t.searchUrl?h("a",{class:"btn small",href:t.searchUrl,target:"_blank",rel:"noopener"},"Search Envato: "+t.search):null,
             t.rank===1&&t.source==="Drive library"?h("span",{class:"chip",style:"background:var(--indigo);color:#fff"},"Best from the game folder"):null,
             t.driveId||t.previewUrl?h("button",{class:"btn small",disabled:!!t.driveId&&!MCP,"aria-label":"Play "+(t.name||"track"),onclick:e=>playTrack(t,e.currentTarget)},"▶"):null,
@@ -3137,7 +3143,7 @@ async function cardChip(s){
 }
 async function buildBriefPayload(withAudio){
   const p=S.project, sh=shr(), st=sty();
-  const tracks=(S.tracks||[]).filter(t=>(t.url||t.name)&&!/⚠/.test(t.notes||"")&&t.source!=="Developer suggestion");
+  const tracks=(S.tracks||[]).filter(devTrack);
   const out={game:p.game||"Untitled",message:sh.message,uploadLink:sh.uploadLink,deadline:sh.deadline,contact:sh.contact,
     summary:sh.summary,captureList:sh.captureList||[],style:Object.assign({},st,{refs:undefined,refLook:undefined,refElements:undefined,refCut:undefined,gameRead:undefined,feedback:undefined}),cuts:[],music:{tracks:[]}};
   for(const t of tracks){ let audio=t.previewUrl||null; if(!audio&&withAudio){ try{ audio=await makeAudioPreview(t); }catch(e){ audio=null; } } out.music.tracks.push({source:t.source,name:t.name,url:t.url,mood:t.mood,energy:t.energy,fitsCut:t.fitsCut||"",audio}); }
