@@ -1830,20 +1830,28 @@ async function artFromCrop(srcUrl,x,y,w,h,pixel){
   const alpha=(px,py)=>d[(py*W+px)*4+3];
   // Fill = the most common colour in the middle of the art (the game's own text in there is the minority).
   const buckets=new Map(); for(let py=Math.round(H*0.25);py<H*0.75;py++) for(let px=Math.round(W*0.2);px<W*0.8;px++){ const q=at(px,py), k=(q[0]>>4)<<8|(q[1]>>4)<<4|(q[2]>>4), v=buckets.get(k)||[0,0,0,0]; v[0]++; v[1]+=q[0]; v[2]+=q[1]; v[3]+=q[2]; buckets.set(k,v); }
-  const top=[...buckets.values()].sort((a,b)=>b[0]-a[0])[0]||[1,20,18,30], fc=[top[1]/top[0],top[2]/top[0],top[3]/top[0]];
+  // Shades of one colour land in several buckets (gradients, compression), so near shades are counted together before picking the winner.
+  const bl0=[...buckets.values()].sort((a,b)=>b[0]-a[0]), mean=v=>[v[1]/v[0],v[2]/v[0],v[3]/v[0]];
+  const top=bl0.slice(0,6).map(v=>{ const m=mean(v), sum=[0,0,0,0]; for(const o of bl0){ if(dist(mean(o),m)<60){ sum[0]+=o[0]; sum[1]+=o[1]; sum[2]+=o[2]; sum[3]+=o[3]; } } return sum; }).sort((a,b)=>b[0]-a[0])[0]||[1,20,18,30], fc=[top[1]/top[0],top[2]/top[0],top[3]/top[0]];
   let near=0, seenN=0; for(let py=Math.round(H*0.25);py<H*0.75;py+=2) for(let px=Math.round(W*0.2);px<W*0.8;px+=2){ seenN++; if(dist(at(px,py),fc)<60) near++; }
   const solid=seenN?near/seenN:0;
   const fill="#"+fc.map(v=>Math.round(v).toString(16).padStart(2,"0")).join("").toUpperCase();
   // Edge = how far in from each side until the fill colour starts (the border), or the corner's curve, whichever is larger.
   const isFill=(px,py)=>alpha(px,py)>0&&dist(at(px,py),fc)<46;
-  const run=(n,get,from)=>{ for(let i=from||0;i<n;i++){ if(get(i)&&get(Math.min(n-1,i+1))&&get(Math.min(n-1,i+2))) return i; } return Math.round(n*0.5); };
+  const first=(n,get,from)=>{ for(let i=from||0;i<n;i++){ if(get(i)&&get(Math.min(n-1,i+1))&&get(Math.min(n-1,i+2))) return i; } return -1; };
+  const run=(n,get,from)=>{ const v=first(n,get,from); return v<0?Math.round(n*0.5):v; };
   const e0=[edgeGroups(W,H,(i,j)=>at(i,j)),edgeGroups(W,H,(i,j)=>at(W-1-i,j)),edgeGroups(H,W,(i,j)=>at(j,i)),edgeGroups(H,W,(i,j)=>at(j,H-1-i))].map(gr=>gr[0]||0);
   const med=a=>a.slice().sort((x,y)=>x-y)[Math.floor(a.length/2)], rows=[0.35,0.5,0.65].map(f=>Math.round(H*f)), cols=[0.3,0.5,0.7].map(f=>Math.round(W*f));
-  const bl=med(rows.map(y0=>run(W>>1,i=>isFill(i,y0),e0[0]))), br=med(rows.map(y0=>run(W>>1,i=>isFill(W-1-i,y0),e0[1]))), bt=med(cols.map(x0=>run(H>>1,i=>isFill(x0,i),e0[2]))), bb=med(cols.map(x0=>run(H>>1,i=>isFill(x0,H-1-i),e0[3])));
+  // The fill starts at the first line that is fill nearly all the way along. A tab, emblem or stud inside the border is only partly fill-coloured, so it stays in the edge.
+  const colFull=x0=>{ let c=0,n=0; for(let y0=Math.round(H*0.25);y0<H*0.75;y0+=Math.max(1,Math.floor(H/40))){ n++; if(isFill(x0,y0)) c++; } return n&&c/n>=0.9; };
+  const rowFull=y0=>{ let c=0,n=0; for(let x0=Math.round(W*0.2);x0<W*0.8;x0+=Math.max(1,Math.floor(W/60))){ n++; if(isFill(x0,y0)) c++; } return n&&c/n>=0.85; };
+  const side=(n,full,from,fallback)=>{ const v=first(n,full,0); return v>=0?v:fallback(); };
+  const bl=side(W>>1,i=>colFull(i),e0[0],()=>med(rows.map(y0=>run(W>>1,i=>isFill(i,y0),e0[0])))), br=side(W>>1,i=>colFull(W-1-i),e0[1],()=>med(rows.map(y0=>run(W>>1,i=>isFill(W-1-i,y0),e0[1]))));
+  const bt=side(H>>1,i=>rowFull(i),e0[2],()=>med(cols.map(x0=>run(H>>1,i=>isFill(x0,i),e0[2])))), bb=side(H>>1,i=>rowFull(H-1-i),e0[3],()=>med(cols.map(x0=>run(H>>1,i=>isFill(x0,H-1-i),e0[3]))));
   const rad=Math.max(run(W>>1,i=>alpha(i,0)>0),run(W>>1,i=>alpha(W-1-i,0)>0),run(H>>1,i=>alpha(0,i)>0));
   const cap=(v,n)=>Math.max(2,Math.min(Math.floor(n*0.45),v)), m=pixel?1:3;
-  const lr=cap(Math.max(bl,br,rad)+m,W), tb=cap(Math.max(bt,bb,Math.min(rad,H))+m,H);
-  return {data:c.toDataURL("image/png"),w:W,h:H,l:lr,r:lr,t:tb,b:tb,pixel:!!pixel,fill,flat:true,solid};
+  const al=cap(Math.max(bl,rad)+m,W), ar=cap(Math.max(br,rad)+m,W), tb=cap(Math.max(bt,bb,Math.min(rad,H))+m,H);
+  return {data:c.toDataURL("image/png"),w:W,h:H,l:al,r:ar,t:tb,b:tb,pixel:!!pixel,fill,flat:true,solid,src:{x,y,w,h}};
 }
 function artOption(art,why){
   const st=sty(), base=(st.options&&st.options[0]&&st.options[0].style)||st, ink=inkOf(base), px=!!art.pixel;
@@ -1855,10 +1863,10 @@ function artOption(art,why){
 }
 function addArtOption(art,why){ const st=sty(), o=artOption(art,why); st.options=[o].concat((st.options||[]).filter(x=>!x.fromGame)); return o; }
 /* Pick the plate yourself: drag a box around one of the game's panels on a still. */
-function pickGameArt(){
-  const frames=S.frames.filter(f=>f.dataUrl).concat(refsOf().map((r,i)=>({id:r.id,dataUrl:r.dataUrl,sourceName:"Your reference "+(i+1),t:null})));
+function pickGameArt(startId){
+  const frames=S.frames.filter(f=>f.dataUrl).concat(refsOf().map((r,i)=>({id:r.id,dataUrl:r.dataUrl,sourceName:"Your reference "+(i+1),t:null,isRef:true})));
   if(!frames.length){ alert("Add stills or link the game folder first — the plate is cut from a game frame."); return; }
-  let idx=Math.max(0,frames.findIndex(f=>f.t==null)), srcUrl=null, im=null, sel=null, down=null;
+  let idx=Math.max(0,frames.findIndex(f=>typeof startId==="string"?f.id===startId:f.t==null)), srcUrl=null, im=null, sel=null, down=null;
   const cv=h("canvas",{style:"width:100%;display:block;border-radius:8px;cursor:crosshair;touch-action:none;background:#000"});
   const info=h("span",{class:"note"}), pix=h("input",{type:"checkbox",checked:!!sty().pixel}), useBtn=h("button",{class:"btn primary",disabled:true},"Use this as the plate");
   const draw=()=>{ if(!im) return; const x=cv.getContext("2d"); x.drawImage(im,0,0,cv.width,cv.height); if(!sel) return;
@@ -1870,7 +1878,7 @@ function pickGameArt(){
   cv.addEventListener("pointerdown",e=>{ cv.setPointerCapture(e.pointerId); down=pos(e); sel=null; draw(); });
   cv.addEventListener("pointermove",e=>{ if(!down) return; const q=pos(e); sel={x:Math.min(down.x,q.x),y:Math.min(down.y,q.y),w:Math.abs(q.x-down.x),h:Math.abs(q.y-down.y)}; draw(); });
   const up=()=>{ down=null; useBtn.disabled=!(sel&&sel.w>=12&&sel.h>=8); }; cv.addEventListener("pointerup",up); cv.addEventListener("pointercancel",up);
-  useBtn.addEventListener("click",async()=>{ useBtn.disabled=true; try{ const art=await artFromCrop(srcUrl,sel.x,sel.y,sel.w,sel.h,pix.checked); await ensureArt(art); const o=addArtOption(art,"The panel you picked from the game."); $("#dlg").close(); await applyStyleOption(o); }catch(e){ alert((e&&e.message)||"Couldn't use that box."); useBtn.disabled=false; } });
+  useBtn.addEventListener("click",async()=>{ useBtn.disabled=true; try{ const art=await artFromCrop(srcUrl,sel.x,sel.y,sel.w,sel.h,pix.checked); await ensureArt(art); let o; if(frames[idx].isRef){ const st=sty(), like=((st.options||[]).find(q=>q.fromRef&&q.style.plate!=="art")||{}).style; o=refArtOption(art,like,"The plate you cut from your reference."); st.options=[o].concat((st.options||[]).filter(q=>q.name!==o.name)); st.refCut=""; } else o=addArtOption(art,"The panel you picked from the game."); $("#dlg").close(); await applyStyleOption(o); }catch(e){ alert((e&&e.message)||"Couldn't use that box."); useBtn.disabled=false; } });
   const nav=d=>{ idx=(idx+d+frames.length)%frames.length; load(); };
   openDialog("Pick the plate from the game",[
     h("p",{class:"note"},"Drag a tight box around one of the game's own panels, signs, buttons or banners — or around the plate in your reference. Its edges become the plate; the middle stretches to fit each line of text."),
@@ -2149,7 +2157,7 @@ Return ONLY JSON: {"artStyle":"","pixelArt":false,"uiLook":"","uiPanel":{"corner
   st.study=Object.assign({},st.study,{artStyle:ai.artStyle||survey.artStyle||""});
   let refOpts=[], refErr="";
   if(refsOf().length&&SAMPLE){ say("Reading your style reference…"); try{ refOpts=await readReference(pal,ai); }catch(e){ refErr=(e&&e.message)||"AI error"; } }
-  sayRef(refErr?"Couldn't read the reference: "+refErr:refOpts.length?"Two designs from your reference are first in the list.":"",refErr?"err":"okc");
+  sayRef(refErr?"Couldn't read the reference: "+refErr:refOpts.length?refOpts.length+" designs from your reference are first in the list."+(st.refCut?" "+st.refCut:""):"",refErr?"err":"okc");
   st.options=refOpts.concat(opts);
   st.optionsFrom=[ai.artStyle||survey.artStyle,refOpts.length?refsOf().length+" reference(s) of yours":"",all.length?all.length+" screenshot and trailer frame(s) looked through":"no game frames yet — link the game folder or add stills"].filter(Boolean).join(" · ");
   st.study={artStyle:ai.artStyle||survey.artStyle||"",mood:survey.mood||"",era:survey.era||"",lettering:survey.lettering||"",uiLook:ai.uiLook||"",font:gameFont||(FONT_CHOICES.includes(ai.font)?ai.font:""),frames:close.map(c=>({id:c.f.id,why:c.why}))};
@@ -2160,7 +2168,7 @@ const REF_MAX=6;
 const refsOf=()=>{ const st=sty(); if(!Array.isArray(st.refs)) st.refs=[]; return st.refs; };
 let refBusy=false, refNote="", refNoteCls="note";
 const sayRef=(t,cls)=>{ refNote=t; refNoteCls=cls||"note"; const el=$("#refMsg"); if(el){ el.textContent=t; el.className=refNoteCls; } };
-async function shrinkImg(src,max){ const im=await loadImg(src), sc=Math.min(1,(max||1024)/Math.max(im.width,im.height)), c=document.createElement("canvas"); c.width=Math.max(1,Math.round(im.width*sc)); c.height=Math.max(1,Math.round(im.height*sc)); const x=c.getContext("2d"); x.fillStyle="#1B1B1B"; x.fillRect(0,0,c.width,c.height); x.drawImage(im,0,0,c.width,c.height); return c.toDataURL("image/jpeg",0.82); }
+async function shrinkImg(src,max){ const im=await loadImg(src), sc=Math.min(1,(max||1440)/Math.max(im.width,im.height)), c=document.createElement("canvas"); c.width=Math.max(1,Math.round(im.width*sc)); c.height=Math.max(1,Math.round(im.height*sc)); const x=c.getContext("2d"); x.fillStyle="#1B1B1B"; x.fillRect(0,0,c.width,c.height); x.drawImage(im,0,0,c.width,c.height); return c.toDataURL("image/jpeg",0.82); }
 const blobUrl=b=>new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=rej; r.readAsDataURL(b); });
 function pushRef(dataUrl,name,url){ const refs=refsOf(); if(refs.length>=REF_MAX) return false; refs.push({id:"R"+uid().slice(0,5).toUpperCase(),name:String(name||"Reference").slice(0,80),url:url||"",dataUrl}); return true; }
 async function addRefFiles(files){
@@ -2169,7 +2177,7 @@ async function addRefFiles(files){
     try{
       if(String(f.type).startsWith("image/")){ if(pushRef(await shrinkImg(await blobUrl(f)),f.name)) n++; }
       else if(String(f.type).startsWith("video/")||/\.(mp4|mov|m4v|webm)$/i.test(f.name)){ const v=await openVideo(f), d=isFinite(v.duration)?v.duration:0; let got=0;
-        for(const q of [0.2,0.5,0.8]){ if(refsOf().length>=REF_MAX) break; try{ const u=await grab(v,d*q,Math.min(1024,v.videoWidth||1024)); if(pushRef(u,f.name+" at "+tc(d*q))){ n++; got++; } }catch(e){} }
+        for(const q of [0.2,0.5,0.8]){ if(refsOf().length>=REF_MAX) break; try{ const u=await grab(v,d*q,Math.min(1440,v.videoWidth||1440)); if(pushRef(u,f.name+" at "+tc(d*q))){ n++; got++; } }catch(e){} }
         try{ URL.revokeObjectURL(v.src); v.removeAttribute("src"); v.load(); }catch(e){} if(!got) bad++; }
       else bad++;
     }catch(e){ bad++; } }
@@ -2202,7 +2210,10 @@ You are a motion designer. The editor has shared ${refs.length} reference image(
 Look ONLY at the text graphics in the references: the lettering, and whatever plate, bar, box, frame or line sits behind or beside it. Ignore the footage or artwork behind them. If the images differ, describe the style most of them share. If an image shows no text graphic at all, take its overall graphic style instead.
 The game this is for: ${S.project.game||"(not given)"}${look?" — "+look:""}.
 
-Describe the reference's text graphics as settings:
+First list EVERY element the text graphic is built from, not just the lettering: plates, bars, boxes, frames, borders, lines, tabs, corner pieces, icons, logos, textures, glows, a second smaller line of text.
+- elements: that list, each a few words (e.g. "torn paper strip behind the text", "thin gold line under it", "small skull icon on the left").
+- refBox: the clearest example of the graphic that sits BEHIND or AROUND the text (plate, bar, frame, banner — with its borders and decorations): {"image": the image's number, "box":[left, top, right, bottom]}, each from 0 to 1000 as a fraction of that image's width and height, tight around the whole graphic. null only if the text has nothing behind or around it.
+Then describe the same graphic as settings:
 - refLook: one short sentence on what the text graphic looks like (plate shape, lettering, colours, where it sits).
 - plate: what sits behind the text — "none" (lettering only), "panel" (a filled plate with its own border, corners or trim), "box" (a plain filled rectangle), "bar" (a dark strip with a coloured line along its bottom), "outline" (an unfilled frame around the text) or "underline" (a line under the text).
 - corner ("square", "rounded" or "pill"), border (thickness 0-3), inner (true if the plate has a second inner edge or bevel), trim ("none", "line" = accent line along the bottom, "side" = accent block on the left, "highlight" = light line along the top, "caps" = overhanging strips above and below), opacity (0.4-1; lower if the plate is see-through).
@@ -2211,10 +2222,21 @@ Describe the reference's text graphics as settings:
 - font: the one closest to the reference's lettering, from: ${FONT_CHOICES.join(", ")}.
 - upper: true if the text is all caps. tracking: letter spacing, 0 to 0.12. size: 64 (small, quiet) to 110 (big, loud).
 - position: where the text sits — one of ${POSITIONS.join(", ")}.
-Return ONLY JSON: {"refLook":"","plate":"panel","corner":"square","border":0,"inner":false,"trim":"none","opacity":1,"plateColor":"#RRGGBB","borderColor":"#RRGGBB","textColor":"#RRGGBB","accent":"#RRGGBB","textTreatment":"plain","outlineWeight":5,"font":"","upper":true,"tracking":0.04,"size":84,"position":"lower-left"}`,{images:imgs,modelTier:"default",cache:false,timeout:285000})||{};
+Return ONLY JSON: {"elements":[""],"refBox":{"image":1,"box":[0,0,0,0]},"refLook":"","plate":"panel","corner":"square","border":0,"inner":false,"trim":"none","opacity":1,"plateColor":"#RRGGBB","borderColor":"#RRGGBB","textColor":"#RRGGBB","accent":"#RRGGBB","textTreatment":"plain","outlineWeight":5,"font":"","upper":true,"tracking":0.04,"size":84,"position":"lower-left"}`,{images:imgs,modelTier:"default",cache:false,timeout:285000})||{};
   if(!out.plate&&!out.refLook) return [];
-  sty().refLook=String(out.refLook||"").trim();
-  return refOptionsFrom(pal,game||{},out);
+  const st=sty(); st.refLook=String(out.refLook||"").trim();
+  st.refElements=(Array.isArray(out.elements)?out.elements:[]).map(x=>String(x||"").trim()).filter(Boolean).slice(0,8);
+  const opts=refOptionsFrom(pal,game||{},out); st.refCut="";
+  try{ const rb=out.refBox, ref=rb&&refs[(Number(rb.image)||1)-1], bx=rb&&Array.isArray(rb.box)&&rb.box.length===4?rb.box.map(Number):null;
+    if(ref&&bx&&bx.every(isFinite)){ const im=await loadImg(ref.dataUrl), mx=Math.max(...bx), div=mx<=1.5?[1,1]:mx<=1000?[1000,1000]:[im.width,im.height];
+      const x1=Math.min(bx[0],bx[2])/div[0], x2=Math.max(bx[0],bx[2])/div[0], y1=Math.min(bx[1],bx[3])/div[1], y2=Math.max(bx[1],bx[3])/div[1];
+      if(x2-x1>=0.03&&y2-y1>=0.015&&x2<=1.02&&y2<=1.02){ const art=await artFromCrop(ref.dataUrl,x1*im.width,y1*im.height,(x2-x1)*im.width,(y2-y1)*im.height,!!(game&&game.pixelArt));
+        const real=art.solid>=0.45&&(Math.max(art.l,art.t)>6||standsOut(im,art.src,art.fill)); delete art.src;
+        if(real){ await ensureArt(art); opts.unshift(refArtOption(art,opts[1].style,"")); }
+        else st.refCut="The AI couldn't find a clean plate to cut from the reference. Use “Cut it out myself” and drag a box around it."; } }
+    else if(out.plate&&out.plate!=="none") st.refCut="The AI didn't point at the graphic in the reference. Use “Cut it out myself” and drag a box around it.";
+  }catch(e){}
+  return opts;
 }
 /* Two designs from that read: the reference's shape in the game's own colours, and the reference as it is. */
 function refOptionsFrom(pal,game,r){
@@ -2237,6 +2259,22 @@ function refOptionsFrom(pal,game,r){
   return [{name:"From your reference",why:"Your reference's layout and treatment, in this game's colours and lettering."+(look?" Reference: "+look:""),style:a,fromRef:true},
     {name:"Your reference, as is",why:"As close to your reference as the settings go, in its own colours"+(refFont?" and a matching font":"")+".",style:b,fromRef:true}];
 }
+/* Is the area just outside this box a different colour from the plate's fill on at least one side? If not, the "plate" is only background. */
+function standsOut(im,b,fill){
+  if(!b) return true; const c=document.createElement("canvas"); c.width=im.width; c.height=im.height; const g=c.getContext("2d",{willReadFrequently:true}); g.drawImage(im,0,0);
+  const n=parseInt(fill.slice(1),16), fc=[n>>16&255,n>>8&255,n&255], off=Math.max(4,Math.round(Math.min(b.w,b.h)*0.12));
+  const mean=(x,y,w,h)=>{ x=Math.round(x); y=Math.round(y); w=Math.round(w); h=Math.round(h); if(x<0||y<0||x+w>im.width||y+h>im.height||w<1||h<1) return null; const d=g.getImageData(x,y,w,h).data; let far=0,t=0; for(let i=0;i<d.length;i+=16){ t++; if(Math.abs(d[i]-fc[0])+Math.abs(d[i+1]-fc[1])+Math.abs(d[i+2]-fc[2])>60) far++; } return t?far/t:null; };
+  const sides=[mean(b.x,b.y-off-2,b.w,2),mean(b.x,b.y+b.h+off,b.w,2),mean(b.x-off-2,b.y,2,b.h),mean(b.x+b.w+off,b.y,2,b.h)].filter(v=>v!=null);
+  return !sides.length||sides.some(v=>v>0.5);
+}
+/* The reference's own graphic as the plate: its borders, corners and decorations are kept; the middle stretches to fit each line. */
+function refArtOption(art,like,why){
+  const o=artOption(art,why||"The graphic itself, cut from your reference: its borders, corners and decorations are kept and the middle stretches to fit each line."), ink=inkOf(o.style);
+  o.name="Cut from your reference"; o.fromGame=false; o.fromRef=true;
+  if(like){ Object.assign(o.style,{upper:like.upper,tracking:like.tracking,size:like.size,position:like.position,accent:like.accent}); if(like.font) o.style.font=like.font;
+    if(like.text&&contrast(like.text,art.fill)>=3){ o.style.text=like.text; o.style.stroke=0; o.style.drop=0; } }
+  return o;
+}
 /* Re-read the references on their own and put their designs first, keeping the game's designs below. */
 async function useReferences(){
   const st=sty(); if(refBusy||styleBusy||!refsOf().length) return;
@@ -2245,7 +2283,7 @@ async function useReferences(){
   refBusy=true; sayRef("Reading your reference…"); render();
   try{ let pal=null; try{ pal=await gamePalette(); }catch(e){}
     const ro=await readReference(pal,st.gameRead||{}); st.options=ro.concat(st.options.filter(o=>!o.fromRef));
-    refBusy=false; sayRef(ro.length?"Two designs from your reference are now first in the list.":"The AI couldn't read a style from that reference.",ro.length?"okc":"err");
+    refBusy=false; sayRef(ro.length?ro.length+" designs from your reference are now first in the list."+(st.refCut?" "+st.refCut:""):"The AI couldn't read a style from that reference.",ro.length?"okc":"err");
   }catch(e){ refBusy=false; sayRef("Couldn't read the reference: "+((e&&e.message)||"AI error"),"err"); }
   save(); render();
 }
@@ -2264,8 +2302,9 @@ function refPanel(){
     h("div",{class:"row",style:"margin-top:8px"},h("button",{class:"btn small",disabled:full||refBusy,onclick:pickFiles},"Upload pictures or a video"),link,h("button",{class:"btn small",disabled:full||refBusy,onclick:addLink},"Add link")),
     refs.length?h("div",{style:"display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"},refs.map(r=>h("figure",{style:"margin:0;width:140px;position:relative"},
       h("img",{src:r.dataUrl,alt:"Reference: "+r.name,title:r.name,style:"width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:6px;display:block"}),
-      h("button",{class:"btn small","aria-label":"Remove reference "+r.name,title:"Remove",style:"position:absolute;top:4px;right:4px;padding:0 7px;line-height:22px;background:rgba(0,0,0,.7);color:#fff",onclick:()=>{ st.refs=refs.filter(x=>x!==r); if(!st.refs.length){ st.options=(st.options||[]).filter(o=>!o.fromRef); st.refLook=""; sayRef(""); } save(); render(); }},"✕")))):null,
-    refs.length?h("div",{class:"row",style:"margin-top:8px"},h("button",{class:"btn small",disabled:refBusy||styleBusy,onclick:()=>useReferences()},refBusy?"Reading…":"Design from my reference"),st.refLook?h("span",{class:"note"},"The AI read it as: "+st.refLook):null):null,
+      h("button",{class:"btn small","aria-label":"Remove reference "+r.name,title:"Remove",style:"position:absolute;top:4px;right:4px;padding:0 7px;line-height:22px;background:rgba(0,0,0,.7);color:#fff",onclick:()=>{ st.refs=refs.filter(x=>x!==r); if(!st.refs.length){ st.options=(st.options||[]).filter(o=>!o.fromRef); st.refLook=""; st.refElements=[]; st.refCut=""; sayRef(""); } save(); render(); }},"✕")))):null,
+    refs.length?h("div",{class:"row",style:"margin-top:8px"},h("button",{class:"btn small",disabled:refBusy||styleBusy,onclick:()=>useReferences()},refBusy?"Reading…":"Design from my reference"),h("button",{class:"btn small",onclick:()=>pickGameArt(refs[0].id),title:"Drag a box around the plate, bar or frame in your reference"},"Cut it out myself"),st.refLook?h("span",{class:"note"},"The AI read it as: "+st.refLook):null):null,
+    refs.length&&st.refElements&&st.refElements.length?h("p",{class:"note",style:"margin:6px 0 0"},"Elements it found: "+st.refElements.join(" · ")):null,
     h("p",{class:refNoteCls,id:"refMsg",style:"margin:6px 0 0"},refNote));
 }
 function studyPanel(){
@@ -2889,7 +2928,7 @@ async function buildBriefPayload(withAudio){
   const p=S.project, sh=shr(), st=sty();
   const tracks=(S.tracks||[]).filter(t=>(t.url||t.name)&&!/⚠/.test(t.notes||"")&&t.source!=="Developer suggestion");
   const out={game:p.game||"Untitled",message:sh.message,uploadLink:sh.uploadLink,deadline:sh.deadline,contact:sh.contact,
-    summary:sh.summary,captureList:sh.captureList||[],style:Object.assign({},st,{refs:undefined,refLook:undefined,gameRead:undefined}),cuts:[],music:{tracks:[]}};
+    summary:sh.summary,captureList:sh.captureList||[],style:Object.assign({},st,{refs:undefined,refLook:undefined,refElements:undefined,refCut:undefined,gameRead:undefined}),cuts:[],music:{tracks:[]}};
   for(const t of tracks){ let audio=t.previewUrl||null; if(!audio&&withAudio){ try{ audio=await makeAudioPreview(t); }catch(e){ audio=null; } } out.music.tracks.push({source:t.source,name:t.name,url:t.url,mood:t.mood,energy:t.energy,fitsCut:t.fitsCut||"",audio}); }
   for(const c of cuts()){
     const list=shotsOf(c), shots=[]; let prev=null, n=0;
