@@ -853,9 +853,9 @@ function briefSig(){ const p=S.project, t=[p.brief,p.messaging,p.mandatory,cuts(
 const ck=()=>S.project.checklist||null;
 const ckItems=()=>(ck()&&ck().items)||[];
 const ckFor=c=>ckItems().filter(i=>i.cut==="all"||i.cut===c);
-const ckText=()=>ckItems().map(i=>i.id+" ["+CK_TYPES[i.type]+" · "+(i.cut==="all"?"all trailers":cutLabel(i.cut)+" only")+"] "+i.text).join("\n");
+const ckText=()=>ckItems().map(i=>i.id+" ["+CK_TYPES[i.type]+" · "+(i.cut==="all"?"all trailers":cutLabel(i.cut)+" only")+(i.priority==="nice"?" · nice to have":"")+"] "+i.text).join("\n");
 function uncovered(c){ const list=shotsOf(c), got=new Set(list.flatMap(s=>s.covers||[])), texts=list.map(s=>normTxt(s.superText)).filter(Boolean);
-  return ckFor(c).filter(i=>{ if(!CK_CHECKED.has(i.type)||(i.ok&&i.ok[c])||got.has(i.id)) return false; if(i.type==="copy"){ const k=normTxt(i.text); if(k&&texts.some(t=>t.includes(k)||k.includes(t))) return false; } return true; }); }
+  return ckFor(c).filter(i=>{ if(!CK_CHECKED.has(i.type)||i.priority==="nice"||(i.ok&&i.ok[c])||got.has(i.id)) return false; if(i.type==="copy"){ const k=normTxt(i.text); if(k&&texts.some(t=>t.includes(k)||k.includes(t))) return false; } return true; }); }
 const shotKey=x=>cutLabel(x.cut)+"-"+pad(shotsOf(x.cut).indexOf(x)+1);
 function shotRange(t){ const d=String(S.project.durations[t]||""), nums=(d.match(/\d+(\.\d+)?/g)||[]).map(Number); if(!nums.length) return ""; let sec=Math.max(...nums); if(/min/i.test(d)&&sec<=5) sec*=60; if(sec<10||sec>600) return ""; return " (about "+Math.max(4,Math.round(sec/4.5))+"-"+Math.max(5,Math.round(sec/3))+" shots; never longer than the target)"; }
 /* On-screen text the editor wrote themselves (Brief step): one line per card. */
@@ -898,26 +898,61 @@ async function readBrief(force){
   const sig=briefSig(), old=ck();
   if(!force&&old&&old.sig===sig&&old.items.length) return old;
   const names=cuts().map(t=>'"'+cutLabel(t)+'"').join(", ");
+  const TYPES=`type is one of: "show" (something that must appear on screen: a feature, mechanic, place, character, moment), "message" (a selling point or message the trailer must land), "copy" (exact on-screen wording the brief supplies: taglines, dates, calls to action, feature lines), "mandatory" (logos, ratings, legal, platforms, release date, end card contents), "avoid" (things the brief says NOT to show, or to hold back), "structure" (a required order, opening, ending, length, pacing or per-trailer rule).`;
   const out=await SAMPLE.json(`Answer with valid JSON only — no prose, no code fences.
-You are preparing a game trailer tech script. Read the brief below and list EVERY concrete requirement in it, so nothing is missed or made up later.
-Rules:
-- One requirement per item, in the brief's own words (quote or paraphrase closely; keep the brief's names for characters, places, modes and features).
-- type is one of: "show" (something that must appear on screen: a feature, mechanic, place, character, moment), "message" (a selling point or message the trailer must land), "copy" (exact on-screen wording the brief supplies: taglines, dates, calls to action, feature lines), "mandatory" (logos, ratings, legal, platforms, release date, end card contents), "avoid" (things the brief says NOT to show, or to hold back), "structure" (a required order, opening, ending, length, pacing or per-trailer rule).
+You are preparing a game trailer tech script. Read the brief below slowly, start to finish, and report what it actually says, so nothing is missed or made up later. Briefs are often messy: pasted emails, bullet lists, tables, notes in brackets, feedback from several people. Read all of it, including asides, footnotes and anything marked important, must, don't, avoid, only, first, last, end on.
+
+1. summary — the brief in short, only from what it says (empty string where it says nothing): goal (what the trailer is for), audience, tone, releaseDate, platforms, callToAction, and per trailer: goal, length, holdsBack (what it must save for a later trailer or not reveal).
+
+2. items — EVERY concrete requirement in the brief.
+- One requirement per item, in the brief's own words (keep its names for characters, places, modes and features). Split a sentence that asks for several things into several items.
+- ${TYPES}
 - cut is which trailer it applies to: ${names} or "all". If the brief reserves something for one trailer, name that trailer.
+- priority: "must" (the brief requires it, or states it plainly as part of the trailer) or "nice" (the brief says optional, if possible, ideally, would be nice, bonus).
+- quote: the exact words in the brief this comes from, copied character for character, 4 to 20 words, so the editor can find it. Never reworded.
 - Only what the brief actually says. Add no ideas of your own. Skip background that isn't a requirement.
-- 8 to 40 items, most important first. Each under 25 words.
+- Up to 45 items, in the brief's own order. Each under 25 words.
+
+3. questions — up to 6 things the editor should settle BEFORE planning: places where the brief contradicts itself (two lengths, two dates, a feature both required and held back), is too vague to shoot ("show the fun"), or leaves out something a trailer needs (no length, no release date or call to action for the end card, no word on which trailer gets what). Each one short and specific, quoting the words that cause it. Empty list if the brief is clear.
 
 PROJECT
 ${projectText()}
 
-Return ONLY JSON: {"items":[{"type":"show","cut":"all","text":""}]}`,{modelTier:"default",cache:false});
+Return ONLY JSON: {"summary":{"goal":"","audience":"","tone":"","releaseDate":"","platforms":"","callToAction":"","trailers":[{"cut":"","goal":"","length":"","holdsBack":""}]},"items":[{"type":"show","cut":"all","priority":"must","quote":"","text":""}],"questions":[""]}`,{modelTier:"default",cache:false,timeout:285000})||{};
   const byLabel={}; cuts().forEach(t=>byLabel[cutLabel(t).toLowerCase()]=t);
-  const mine=old?old.items.filter(i=>i.by==="you"):[];
-  const items=(out.items||[]).filter(i=>i&&String(i.text||"").trim()&&CK_TYPES[i.type]).slice(0,40).map(i=>({type:i.type,cut:byLabel[String(i.cut||"").toLowerCase()]||"all",text:String(i.text).trim(),by:"ai"})).concat(mine.map(i=>({type:i.type,cut:i.cut,text:i.text,by:"you"})));
+  const hay=normTxt([S.project.brief,S.project.messaging,S.project.mandatory].join(" "));
+  const clean=v=>String(v==null?"":v).replace(/\s+/g," ").trim();
+  const shape=i=>{ const text=clean(i&&i.text), quote=clean(i&&i.quote).replace(/^["'“‘]+|["'”’]+$/g,""); if(!text||!CK_TYPES[i.type]) return null; const q=normTxt(quote);
+    return {type:i.type,cut:byLabel[clean(i.cut).toLowerCase()]||"all",text,by:"ai",priority:i.priority==="nice"?"nice":"must",quote:q&&hay.includes(q)?quote:"",found:!!(q&&hay.includes(q))||hay.includes(normTxt(text))}; };
+  const seen=new Set(), addTo=(list,raw)=>{ (Array.isArray(raw)?raw:[]).forEach(r=>{ const it=shape(r); if(!it) return; const k=it.type+"|"+it.cut+"|"+normTxt(it.text); if(seen.has(k)) return; seen.add(k); list.push(it); }); return list; };
+  const items=addTo([],out.items).slice(0,45);
   if(!items.length) throw new Error("the AI found no requirements in the brief");
-  items.forEach((i,n)=>i.id="B"+(n+1));
-  S.project.checklist={sig,items,problems:[]}; S.shots.forEach(s=>{ s.covers=[]; }); save(); return S.project.checklist;
+  // Second look: read the brief again against the list and add what was missed.
+  let added=0; try{ const more=await SAMPLE.json(`Answer with valid JSON only — no prose, no code fences.
+A first pass listed the requirements in this game trailer brief. Read the brief again, line by line, and find requirements the list MISSED: anything the brief asks to show, say, include, avoid, or do in a certain order or in one trailer only, that no item below covers. Look hardest at the end of the brief, short asides, bracketed notes and anything after "also", "note", "important", "don't", "please".
+Do not repeat or reword items already listed. Add no ideas of your own. If nothing was missed, return an empty list.
+${TYPES}
+cut is ${names} or "all". priority is "must" or "nice" (optional, if possible). quote: the exact words in the brief, character for character, 4 to 20 words.
+
+ALREADY LISTED
+${items.map(i=>"- ["+CK_TYPES[i.type]+" · "+(i.cut==="all"?"all trailers":cutLabel(i.cut)+" only")+"] "+i.text).join("\n")}
+
+PROJECT
+${projectText()}
+
+Return ONLY JSON: {"items":[{"type":"show","cut":"all","priority":"must","quote":"","text":""}]}`,{modelTier:"default",cache:false,timeout:180000})||{};
+    const n0=items.length; addTo(items,more.items); items.splice(55); for(let k=n0;k<items.length;k++) items[k].second=true; added=items.length-n0; }catch(e){ if(e&&e.code==="rate_limited") throw e; }
+  const mine=old?old.items.filter(i=>i.by==="you"):[];
+  const all=items.concat(mine.map(i=>({type:i.type,cut:i.cut,text:i.text,by:"you",priority:i.priority==="nice"?"nice":"must",quote:"",found:true})));
+  all.forEach((i,n)=>i.id="B"+(n+1));
+  const sm=out.summary&&typeof out.summary==="object"?out.summary:{};
+  const summary={goal:clean(sm.goal),audience:clean(sm.audience),tone:clean(sm.tone),releaseDate:clean(sm.releaseDate),platforms:clean(sm.platforms),callToAction:clean(sm.callToAction),
+    trailers:(Array.isArray(sm.trailers)?sm.trailers:[]).map(t=>({cut:byLabel[clean(t&&t.cut).toLowerCase()]||"",goal:clean(t&&t.goal),length:clean(t&&t.length),holdsBack:clean(t&&t.holdsBack)})).filter(t=>t.cut&&(t.goal||t.length||t.holdsBack))};
+  const questions=(Array.isArray(out.questions)?out.questions:[]).map(clean).filter(Boolean).slice(0,6);
+  S.project.checklist={sig,items:all,problems:[],summary,questions,added}; S.shots.forEach(s=>{ s.covers=[]; }); save(); return S.project.checklist;
 }
+const ckSummaryText=()=>{ const sm=ck()&&ck().summary; if(!sm) return ""; const rows=[["Goal",sm.goal],["Audience",sm.audience],["Tone",sm.tone],["Release date",sm.releaseDate],["Platforms",sm.platforms],["Call to action",sm.callToAction]].filter(r=>r[1]).map(r=>r[0]+": "+r[1]);
+  (sm.trailers||[]).forEach(t=>rows.push(cutLabel(t.cut)+" — "+[t.goal,t.length?"length "+t.length:"",t.holdsBack?"holds back: "+t.holdsBack:""].filter(Boolean).join("; "))); return rows.join("\n"); };
 async function recheckBrief(btn){
   if(!SAMPLE) return; btn.disabled=true; btn.textContent="Checking…";
   try{
@@ -964,18 +999,32 @@ function addShotFor(i,c){ const isCopy=i.type==="copy"; S.shots.push({cut:c,id:u
 function checklistPanel(){
   const c=ck(), items=ckItems(), stale=c&&c.sig!==briefSig();
   const add=h("input",{type:"text",placeholder:"Add something the brief asks for",style:"flex:1;min-width:200px"}), ty=h("select",{style:"width:auto"},Object.keys(CK_TYPES).map(k=>h("option",{value:k},CK_TYPES[k]))), cu=h("select",{style:"width:auto"},[h("option",{value:"all"},"All trailers"),...cuts().map(t=>h("option",{value:t},cutLabel(t)+" only"))]);
-  const doAdd=()=>{ const t=add.value.trim(); if(!t) return; if(!S.project.checklist) S.project.checklist={sig:briefSig(),items:[],problems:[]}; const n=Math.max(0,...ckItems().map(i=>Number(String(i.id).slice(1))||0))+1; S.project.checklist.items.push({id:"B"+n,type:ty.value,cut:cu.value,text:t,by:"you"}); save(); render(); };
+  const doAdd=()=>{ const t=add.value.trim(); if(!t) return; if(!S.project.checklist) S.project.checklist={sig:briefSig(),items:[],problems:[]}; const n=Math.max(0,...ckItems().map(i=>Number(String(i.id).slice(1))||0))+1; S.project.checklist.items.push({id:"B"+n,type:ty.value,cut:cu.value,text:t,by:"you",priority:"must",found:true}); save(); render(); };
   add.addEventListener("keydown",e=>{ if(e.key==="Enter"){ e.preventDefault(); doAdd(); } });
   return h("div",{class:"panel",style:"margin-top:16px"},
     h("div",{class:"row"},h("h2",{style:"margin:0"},"What the brief asks for"),h("span",{class:"spacer"}),h("button",{class:"btn small",disabled:busy||!SAMPLE||!hasBrief(),onclick:async e=>{ const b=e.currentTarget; b.disabled=true; b.textContent="Reading…"; try{ await readBrief(true); }catch(err){ alert("Couldn't read the brief: "+((err&&err.message)||"unknown error")); } render(); }},items.length?"Re-read the brief":"Read the brief")),
     h("p",{class:"note"},items.length?"Shots are planned from this list and checked against it. Fix it before planning: remove what's wrong, add what's missing.":"Read the brief first to see what it asks for, or go straight to planning — it's read automatically."),
     stale?h("p",{class:"err"},"The brief changed since this list was made — re-read it."):null,
-    Object.keys(CK_TYPES).map(k=>{ const l=items.filter(i=>i.type===k); return l.length?h("div",{style:"margin-top:10px"},h("b",null,CK_TYPES[k]),h("ul",{style:"margin:4px 0 0;padding-left:18px"},l.map(i=>h("li",{style:"margin:2px 0"},(i.cut==="all"?"":cutLabel(i.cut)+" only — ")+i.text+" ",h("button",{class:"btn ghost small","aria-label":"Remove: "+i.text,onclick:()=>{ c.items.splice(c.items.indexOf(i),1); save(); render(); }},"✕"))))):null; }),
+    (()=>{ const sm=c&&c.summary; if(!sm) return null; const rows=[["Goal",sm.goal],["Audience",sm.audience],["Tone",sm.tone],["Release date",sm.releaseDate],["Platforms",sm.platforms],["Call to action",sm.callToAction]].filter(r=>r[1]), tr=sm.trailers||[];
+      if(!rows.length&&!tr.length) return null;
+      return h("div",{style:"margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--fill)"},h("b",null,"The brief in short"),
+        h("div",{style:"font-size:14px;margin-top:6px"},rows.map(r=>h("div",{style:"margin:2px 0"},h("b",null,r[0]+": "),r[1])),
+          tr.map(t=>h("div",{style:"margin:6px 0 0"},h("b",null,cutLabel(t.cut)+": "),[t.goal,t.length?"length "+t.length:"",t.holdsBack?"holds back "+t.holdsBack:""].filter(Boolean).join(" · "))))); })(),
+    c&&c.questions&&c.questions.length?h("div",{style:"margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--lav)"},h("b",null,"Unclear in the brief — settle these before planning"),
+      h("ul",{style:"margin:6px 0 0;padding-left:18px;font-size:14px"},c.questions.map((q,k)=>h("li",{style:"margin:3px 0"},q+" ",h("button",{class:"btn ghost small","aria-label":"Dismiss: "+q,onclick:()=>{ c.questions.splice(k,1); save(); render(); }},"Sorted")))),
+      h("p",{class:"note",style:"margin:6px 0 0"},"Fix the brief text and re-read it, or add the answer to the list below yourself.")):null,
+    (()=>{ const unsure=items.filter(i=>i.by==="ai"&&i.found===false).length; return unsure?h("p",{class:"note",style:"margin:10px 0 0"},unsure+" item(s) are marked “check”: the tool couldn't find those words in the brief, so the AI may have read too much into it. Remove any that aren't really there."):null; })(),
+    Object.keys(CK_TYPES).map(k=>{ const l=items.filter(i=>i.type===k); return l.length?h("div",{style:"margin-top:10px"},h("b",null,CK_TYPES[k]+" ("+l.length+")"),h("ul",{style:"margin:4px 0 0;padding-left:18px"},l.map(i=>h("li",{style:"margin:4px 0"},(i.cut==="all"?"":cutLabel(i.cut)+" only — ")+i.text+" ",
+      CK_CHECKED.has(i.type)?h("button",{class:"btn ghost small",title:"Must = a shot has to cover it. Nice to have = planned if there's room, and never flagged as missing.","aria-label":(i.priority==="nice"?"Nice to have":"Must")+" — change for: "+i.text,onclick:()=>{ i.priority=i.priority==="nice"?"must":"nice"; save(); render(); }},i.priority==="nice"?"Nice to have":"Must"):null,
+      i.by==="ai"&&i.found===false?h("span",{class:"chip",style:"background:var(--lav);color:var(--indigo)",title:"These words weren't found in the brief. Check that the brief really asks for this."},"check"):null,
+      i.second?h("span",{class:"chip",style:"background:var(--fill);color:inherit",title:"Found when the brief was read a second time"},"2nd look"):null,
+      h("button",{class:"btn ghost small","aria-label":"Remove: "+i.text,onclick:()=>{ c.items.splice(c.items.indexOf(i),1); save(); render(); }},"✕"),
+      i.quote?h("div",{class:"note",style:"margin:1px 0 0"},"Brief: “"+i.quote+"”"):null)))):null; }),
     h("div",{class:"row",style:"margin-top:12px"},ty,cu,add,h("button",{class:"btn small",onclick:doAdd},"Add")));
 }
 function briefPanel(c){
   if(!ckItems().length&&!copyLines(c).length) return null;
-  const all=ckFor(c).filter(i=>CK_CHECKED.has(i.type)), miss=uncovered(c), cm=copyMissing(c), pre=cutLabel(c).toLowerCase()+"-";
+  const all=ckFor(c).filter(i=>CK_CHECKED.has(i.type)&&i.priority!=="nice"), miss=uncovered(c), cm=copyMissing(c), pre=cutLabel(c).toLowerCase()+"-";
   const probs=((ck()&&ck().problems)||[]).filter(p=>p.key.toLowerCase().startsWith(pre));
   const li=(...k)=>h("li",{style:"margin:3px 0"},...k);
   return h("div",{class:"panel",style:"margin-top:12px"},
@@ -1008,7 +1057,7 @@ async function analyse(){
   busy=true; logLines=[]; setProg(0); render();
   try{
     logIt("Reading the brief…");
-    try{ const c=await readBrief(); if(c) logIt("Brief checklist: "+c.items.length+" requirements."); }
+    try{ const c=await readBrief(); if(c) logIt("Brief checklist: "+c.items.length+" requirements"+(c.added?" ("+c.added+" found on a second look)":"")+(c.questions&&c.questions.length?", "+c.questions.length+" thing(s) unclear — see the list below":"")+"."); }
     catch(e){ if(e&&e.code==="rate_limited") throw e; logIt("Couldn't list the brief's requirements ("+((e&&e.message)||"error")+") — planning from the brief text only."); }
     if(copyMode()==="brief"&&hasBrief()&&S.project.copySig!==briefSig()){ try{ const n=await extractCopy(); logIt(n?"Found "+n+" on-screen line(s) in the brief — used word for word.":"The brief gives no on-screen text — the AI will write it."); }catch(e){ if(e&&e.code==="rate_limited") throw e; logIt("Couldn't look for on-screen text in the brief ("+((e&&e.message)||"error")+")."); } }
     await extractFrames(); save();
@@ -1017,7 +1066,7 @@ async function analyse(){
     setProg(0.55);
     const index=S.frames.filter(f=>f.dataUrl).map(f=>f.id+" | "+f.sourceName+" | "+(f.t!=null?tc(f.t):"screenshot")).join("\n");
     const linked=S.sources.filter(isLink).map(x=>"- "+x.name+" ("+(x.linkType||"link")+")").join("\n");
-    const prompt=RULES+"\n\nPROJECT\n"+projectText()+(ckItems().length?"\n\nBRIEF CHECKLIST (the script is judged against this)\n"+ckText():"")+"\n\nFRAMES (labelled on the contact sheets)\n"+(index||"(no frames — write shots as capture requests with empty options)")+(linked?"\n\nLINKED FOOTAGE (not viewable — names only; the editor will attach frames from these):\n"+linked+"\nDon't guess what these files contain. Leave options empty for shots that depend on them.":"")+
+    const prompt=RULES+"\n\nPROJECT\n"+projectText()+(ckSummaryText()?"\n\nTHE BRIEF IN SHORT\n"+ckSummaryText():"")+(ckItems().length?"\n\nBRIEF CHECKLIST (the script is judged against this; items marked nice to have come after everything else and may be left out if the trailer is too short)\n"+ckText():"")+"\n\nFRAMES (labelled on the contact sheets)\n"+(index||"(no frames — write shots as capture requests with empty options)")+(linked?"\n\nLINKED FOOTAGE (not viewable — names only; the editor will attach frames from these):\n"+linked+"\nDon't guess what these files contain. Leave options empty for shots that depend on them.":"")+
 `\n\nReturn ONLY JSON:
 {"analysis":{"purpose":"","sellingPoints":[""],"tone":"","visualPriorities":[""]},
  "cuts":[{"cut":"RDA","shots":[{"description":"","covers":["B1"],"purpose":"","options":[{"frame":"F001","reason":""}],"recommended":"F001","scene":1,"shotType":"Full screen","graphics":"None","onScreen":"","sound":"Music","soundDescription":"","notes":"","needsConfirmation":[""]}]}],
