@@ -475,7 +475,8 @@ function stepBrief(){
       field("Game title","game",{ph:"e.g. Lost Vulcan"}),
       videoTypePicker(),
       field("Brief","brief",{type:"area",rows:10,wide:true,ph:"Paste the brief"}),
-      h("div",{class:"row wide"},h("button",{class:"btn small",onclick:()=>briefFile.click()},"Load from file"),briefFile)
+      h("div",{class:"row wide"},h("button",{class:"btn small",onclick:()=>briefFile.click()},"Load from file"),briefFile),
+      copyPanel()
     ),
     h("details",{class:"more",style:"margin-top:14px"},h("summary",null,"More options"),h("div",{class:"grid2",style:"margin-top:10px"},
       field("Platform","platform",{ph:"Steam"}),
@@ -754,7 +755,8 @@ async function contactSheets(frames){
 }
 function projectText(){
   const p=S.project;
-  return ["Game: "+(p.game||"(not given)"),"Cuts to script (separate shot list each): "+cuts().map(t=>cutLabel(t)+" ["+t+(t==="Other"?": "+(p.videoTypeOther||""):"")+"] — target "+(p.durations[t]||"not given")).join("; "),"Platform: "+(p.platform||"(not given)"),"Aspect ratio: "+(p.aspect||"(not given)"),"Max supers per cut: "+(p.supersCap||5),
+  return ["Game: "+(p.game||"(not given)"),"Cuts to script (separate shot list each): "+cuts().map(t=>cutLabel(t)+" ["+t+(t==="Other"?": "+(p.videoTypeOther||""):"")+"] — target "+(p.durations[t]||"not given")+shotRange(t)).join("; "),"Platform: "+(p.platform||"(not given)"),"Aspect ratio: "+(p.aspect||"(not given)"),"Max lower thirds per cut: "+(p.supersCap||5),
+    p.copyMode==="mine"?"ON-SCREEN TEXT — written by the editor. Use every line exactly as written, each on the one shot it fits best, with the graphics type shown. Do not reword, drop or add any on-screen text.\n"+(cuts().map(t=>{ const l=copyLines(t); return l.length?cutLabel(t)+":\n"+l.map(x=>"- ["+x.type+"] "+x.text).join("\n"):""; }).filter(Boolean).join("\n")||"(none given — use no on-screen text)"):"On-screen text: you write it, from the brief.",
     "Required messaging: "+(p.messaging||"(none given)"),"Mandatory items: "+(p.mandatory||"(none given)"),"BRIEF:\n"+(p.brief||"(no brief text)")].join("\n");
 }
 const RULES=`Answer with valid JSON only — no prose, no code fences.
@@ -762,44 +764,176 @@ You are a video production tech script assistant helping a professional trailer 
 Rules:
 - Interpret the brief first: narrative purpose, key selling points, tone, visual priorities.
 - Every shot needs a reason to exist. Think like a trailer editor: hook, escalation, variety, pacing, a strong opening and ending. Avoid repeating the same kind of gameplay back to back.
-- Descriptions are concise and actionable: what the developer must capture (action, mechanic, environment, framing, key detail). Never vague ("show the player exploring").
+- The brief is the source of truth. Follow it literally: use its own names for characters, places, modes and features; if it gives a shot order, beat list, opening or ending, keep it. Don't swap in your own ideas where the brief is specific.
+- When a BRIEF CHECKLIST is given: every "Must show", "Key message", "Exact copy" and "Mandatory" item for a cut must be delivered by at least one shot in that cut; nothing under "Don't show" may appear in that cut; "Structure" items set the order, opening, ending and length. Each shot lists the checklist IDs it delivers in "covers". Don't write shots that deliver nothing from the brief unless one is needed to link two beats (say so in notes).
+- description is read by game developers, not editors. ONE short sentence, 14 words at most, plain everyday words, starting with what to record: who or what, doing what, where. No trailer jargon (beat, hero shot, establishing, B-roll, push-in, montage), no reasons, no mood words. Good: "Player breaks a coal vein with the pickaxe." Bad: "A visceral hero moment showcasing the satisfying mining loop as tension builds." Stay specific — never vague ("show the player exploring"). Anything only the editor needs (why, pacing, camera wishes) goes in notes or purpose, never in description.
 - Never invent mechanics, characters, features, dates, platforms, modes or story. Anything not supported by the brief or visible in the frames goes in needsConfirmation as "Needs confirmation: ...".
 - Structure each cut in SCENES (beats), numbered from 1; shots are numbered within their scene.
-- shotType is one of: ${SHOT_TYPES.join(", ")}. graphics is one of: ${SUPER_TYPES.join(", ")} ("Lower Thirds" = on-screen text cards; never more than the max per cut; the end card is "End-card" and doesn't count). onScreen holds the exact copy when graphics isn't None.
+- shotType is one of: ${SHOT_TYPES.join(", ")}. graphics is one of: ${SUPER_TYPES.join(", ")} ("Lower Thirds" = on-screen text cards; never more than the max per cut; the end card is "End-card" and doesn't count). onScreen holds the exact copy when graphics isn't None. "Title Card" is a full-screen title or statement card; "Intro" is an opening card. On-screen text is short (2-6 words) and in the game's own voice; when the brief supplies wording, a date or a call to action, use it word for word.
 - sound is one of: ${SOUNDS.join(", ")} with a short soundDescription (music cue, the SFX, or VO line). Only add SFX where it supports the shot.
 - SFX only where they genuinely support the shot; otherwise empty string.
 - Frame references: ONLY use frame IDs shown on the contact sheets. Pick up to 5 options per shot that genuinely show what the description asks for, best first. Options for one shot must be visibly DIFFERENT moments (different angle, area, action or beat) — never two near-identical frames; and avoid reusing the same frame across shots unless it truly fits both. Give a one-sentence reason for each tied to what is visible. If no frame fits, return an empty options list and say what's missing in notes.
 - Music: if no library is connected, give direction, never fake track names.
 - When several cuts are requested (e.g. RDA and Launch), write a separate shot list for each, sized to its own duration. Keep them distinct: an RDA builds anticipation and holds back reveals; a Launch shows the full breadth. Don't spend the later cut's big reveals in the earlier one unless the brief says so.`;
+/* ---------- brief checklist: what the brief actually asks for; shots are planned and checked against it ---------- */
+const CK_TYPES={show:"Must show",message:"Key message",copy:"Exact copy",mandatory:"Mandatory",avoid:"Don't show",structure:"Structure"};
+const CK_CHECKED=new Set(["show","message","copy","mandatory"]);
+const words=t=>(String(t||"").trim().match(/\S+/g)||[]).length;
+const normTxt=t=>String(t||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+const hasBrief=()=>!!String((S.project.brief||"")+(S.project.messaging||"")+(S.project.mandatory||"")).trim();
+function briefSig(){ const p=S.project, t=[p.brief,p.messaging,p.mandatory,cuts().join(","),p.game].join("|"); let x=0; for(let i=0;i<t.length;i++) x=(x*31+t.charCodeAt(i))|0; return t.length+":"+x; }
+const ck=()=>S.project.checklist||null;
+const ckItems=()=>(ck()&&ck().items)||[];
+const ckFor=c=>ckItems().filter(i=>i.cut==="all"||i.cut===c);
+const ckText=()=>ckItems().map(i=>i.id+" ["+CK_TYPES[i.type]+" · "+(i.cut==="all"?"all trailers":cutLabel(i.cut)+" only")+"] "+i.text).join("\n");
+function uncovered(c){ const list=shotsOf(c), got=new Set(list.flatMap(s=>s.covers||[])), texts=list.map(s=>normTxt(s.superText)).filter(Boolean);
+  return ckFor(c).filter(i=>{ if(!CK_CHECKED.has(i.type)||(i.ok&&i.ok[c])||got.has(i.id)) return false; if(i.type==="copy"){ const k=normTxt(i.text); if(k&&texts.some(t=>t.includes(k)||k.includes(t))) return false; } return true; }); }
+const shotKey=x=>cutLabel(x.cut)+"-"+pad(shotsOf(x.cut).indexOf(x)+1);
+function shotRange(t){ const d=String(S.project.durations[t]||""), nums=(d.match(/\d+(\.\d+)?/g)||[]).map(Number); if(!nums.length) return ""; let sec=Math.max(...nums); if(/min/i.test(d)&&sec<=5) sec*=60; if(sec<10||sec>600) return ""; return " (about "+Math.max(4,Math.round(sec/4.5))+"-"+Math.max(5,Math.round(sec/3))+" shots; never longer than the target)"; }
+/* On-screen text the editor wrote themselves (Brief step): one line per card. */
+const COPY_PREFIX=[[/^(title(\s*card)?|intro)\s*[:\-–]\s*/i,"Title Card"],[/^(end(\s*-?\s*card)?|outro|cta)\s*[:\-–]\s*/i,"End-card"],[/^(lower\s*-?\s*thirds?|l3|super)\s*[:\-–]\s*/i,"Lower Thirds"]];
+function copyLines(t){ if(S.project.copyMode!=="mine") return []; return String((S.project.copy||{})[t]||"").split(/\n+/).map(l=>l.trim().replace(/^(?:[-•*]\s+|\d+[.)]\s+)/,"")).filter(Boolean).map(l=>{ for(const [re,type] of COPY_PREFIX){ if(re.test(l)) return {type,text:l.replace(re,"").trim()}; } return {type:"Lower Thirds",text:l}; }).filter(x=>x.text); }
+function copyMissing(c){ const have=shotsOf(c).filter(s=>hasSuper(s)).map(s=>normTxt(s.superText)); return copyLines(c).filter(l=>{ const i=have.indexOf(normTxt(l.text)); if(i<0) return true; have.splice(i,1); return false; }); }
+/* The editor's lines win: exact wording and type, and nothing the AI added on its own. */
+function applyMyCopy(){ if(S.project.copyMode!=="mine") return; cuts().forEach(c=>{ const lines=copyLines(c), used=new Set(); shotsOf(c).forEach(s=>{ if(!String(s.superText||"").trim()){ if(!s.superArt) s.superType="None"; return; } const k=normTxt(s.superText), i=lines.findIndex((l,j)=>!used.has(j)&&normTxt(l.text)===k); if(i>=0){ used.add(i); s.superText=lines[i].text; s.superType=lines[i].type; } else if(!s.superArt){ s.superType="None"; s.superText=""; } }); }); }
+async function readBrief(force){
+  if(!hasBrief()) return null;
+  const sig=briefSig(), old=ck();
+  if(!force&&old&&old.sig===sig&&old.items.length) return old;
+  const names=cuts().map(t=>'"'+cutLabel(t)+'"').join(", ");
+  const out=await SAMPLE.json(`Answer with valid JSON only — no prose, no code fences.
+You are preparing a game trailer tech script. Read the brief below and list EVERY concrete requirement in it, so nothing is missed or made up later.
+Rules:
+- One requirement per item, in the brief's own words (quote or paraphrase closely; keep the brief's names for characters, places, modes and features).
+- type is one of: "show" (something that must appear on screen: a feature, mechanic, place, character, moment), "message" (a selling point or message the trailer must land), "copy" (exact on-screen wording the brief supplies: taglines, dates, calls to action, feature lines), "mandatory" (logos, ratings, legal, platforms, release date, end card contents), "avoid" (things the brief says NOT to show, or to hold back), "structure" (a required order, opening, ending, length, pacing or per-trailer rule).
+- cut is which trailer it applies to: ${names} or "all". If the brief reserves something for one trailer, name that trailer.
+- Only what the brief actually says. Add no ideas of your own. Skip background that isn't a requirement.
+- 8 to 40 items, most important first. Each under 25 words.
+
+PROJECT
+${projectText()}
+
+Return ONLY JSON: {"items":[{"type":"show","cut":"all","text":""}]}`,{modelTier:"default",cache:false});
+  const byLabel={}; cuts().forEach(t=>byLabel[cutLabel(t).toLowerCase()]=t);
+  const mine=old?old.items.filter(i=>i.by==="you"):[];
+  const items=(out.items||[]).filter(i=>i&&String(i.text||"").trim()&&CK_TYPES[i.type]).slice(0,40).map(i=>({type:i.type,cut:byLabel[String(i.cut||"").toLowerCase()]||"all",text:String(i.text).trim(),by:"ai"})).concat(mine.map(i=>({type:i.type,cut:i.cut,text:i.text,by:"you"})));
+  if(!items.length) throw new Error("the AI found no requirements in the brief");
+  items.forEach((i,n)=>i.id="B"+(n+1));
+  S.project.checklist={sig,items,problems:[]}; S.shots.forEach(s=>{ s.covers=[]; }); save(); return S.project.checklist;
+}
+async function recheckBrief(btn){
+  if(!SAMPLE) return; btn.disabled=true; btn.textContent="Checking…";
+  try{
+    await readBrief();
+    if(!ckItems().length) throw new Error("There's no brief to check against. Add one on the Brief step.");
+    const shots=cuts().map(c=>cutLabel(c)+":\n"+shotsOf(c).map(s=>shotKey(s)+": "+s.desc+(hasSuper(s)?" | on-screen ("+s.superType+'): "'+s.superText+'"':"")+(s.notes?" | notes: "+s.notes:"")).join("\n")).join("\n\n");
+    const out=await SAMPLE.json(`Answer with valid JSON only.
+You are checking a game trailer tech script against its brief. Be strict and literal.
+
+BRIEF CHECKLIST
+${ckText()}
+
+SHOTS
+${shots}
+
+For every shot, list the checklist IDs it clearly delivers — only where the shot really shows or says it, in a trailer the item applies to. Then list problems: a shot that shows something under "Don't show" for its trailer, breaks a "Structure" item, changes "Exact copy" wording, or contains something the brief never mentions (an invented feature, name, date or platform).
+Return ONLY JSON: {"shots":[{"key":"RDA-01","covers":["B1"]}],"problems":[{"key":"RDA-04","id":"B9","problem":"under 15 words"}]}`,{modelTier:"default",cache:false});
+    const ids=new Set(ckItems().map(i=>i.id)), map={}; (out.shots||[]).forEach(r=>map[String(r.key||"").toLowerCase()]=(r.covers||[]).map(String).filter(i=>ids.has(i)));
+    S.shots.forEach(s=>{ const m=map[shotKey(s).toLowerCase()]; if(m) s.covers=m; });
+    ck().problems=(out.problems||[]).filter(p=>p&&p.problem).slice(0,20).map(p=>({key:String(p.key||""),id:String(p.id||""),problem:String(p.problem)}));
+    save();
+  }catch(e){ alert("Couldn't check: "+((e&&e.message)||"unknown error")); }
+  render();
+}
+async function simplifyDescs(btn){
+  const list=shotsOf(activeCut()).filter(s=>words(s.desc)>14);
+  if(!list.length){ alert("Every description in this trailer is already 14 words or fewer."); return; }
+  btn.disabled=true; btn.textContent="Simplifying…";
+  try{
+    const out=await SAMPLE.json(`Answer with valid JSON only.
+Rewrite each shot description for the game developers who will record the footage. ONE short sentence each, 14 words at most, plain everyday words, starting with what to record: who or what, doing what, where. Keep every concrete detail a developer needs (the mechanic, place, character, number on screen). Drop reasons, mood words and trailer jargon. Keep the game's own names exactly. Add nothing.
+Good: "Player breaks a coal vein with the pickaxe."
+
+SHOTS
+${list.map((s,i)=>"S"+(i+1)+": "+s.desc).join("\n")}
+
+Return ONLY JSON: {"shots":[{"key":"S1","description":""}]}`,{modelTier:"default",cache:false});
+    (out.shots||[]).forEach(r=>{ const m=/^S(\d+)$/i.exec(String(r.key||"").trim()), s=m&&list[Number(m[1])-1], d=String(r.description||"").trim(); if(!s||!d||words(d)>=words(s.desc)) return; s.descLong=s.desc; s.desc=d; });
+    save();
+  }catch(e){ alert("Couldn't simplify: "+((e&&e.message)||"unknown error")); }
+  render();
+}
+function addShotFor(i,c){ const isCopy=i.type==="copy"; S.shots.push({cut:c,id:uid(),desc:isCopy?"":i.text,purpose:"",edited:true,options:[],recommended:null,selected:null,manual:false,scene:(shotsOf(c).slice(-1)[0]||{}).scene||1,shotType:"Full screen",sound:"None",soundDesc:"",superType:isCopy?"Lower Thirds":"None",superText:isCopy?i.text:"",sfx:"",notes:"",status:"Needs capture",confirm:[],covers:[i.id]}); save(); render(); }
+function checklistPanel(){
+  const c=ck(), items=ckItems(), stale=c&&c.sig!==briefSig();
+  const add=h("input",{type:"text",placeholder:"Add something the brief asks for",style:"flex:1;min-width:200px"}), ty=h("select",{style:"width:auto"},Object.keys(CK_TYPES).map(k=>h("option",{value:k},CK_TYPES[k]))), cu=h("select",{style:"width:auto"},[h("option",{value:"all"},"All trailers"),...cuts().map(t=>h("option",{value:t},cutLabel(t)+" only"))]);
+  const doAdd=()=>{ const t=add.value.trim(); if(!t) return; if(!S.project.checklist) S.project.checklist={sig:briefSig(),items:[],problems:[]}; const n=Math.max(0,...ckItems().map(i=>Number(String(i.id).slice(1))||0))+1; S.project.checklist.items.push({id:"B"+n,type:ty.value,cut:cu.value,text:t,by:"you"}); save(); render(); };
+  add.addEventListener("keydown",e=>{ if(e.key==="Enter"){ e.preventDefault(); doAdd(); } });
+  return h("div",{class:"panel",style:"margin-top:16px"},
+    h("div",{class:"row"},h("h2",{style:"margin:0"},"What the brief asks for"),h("span",{class:"spacer"}),h("button",{class:"btn small",disabled:busy||!SAMPLE||!hasBrief(),onclick:async e=>{ const b=e.currentTarget; b.disabled=true; b.textContent="Reading…"; try{ await readBrief(true); }catch(err){ alert("Couldn't read the brief: "+((err&&err.message)||"unknown error")); } render(); }},items.length?"Re-read the brief":"Read the brief")),
+    h("p",{class:"note"},items.length?"Shots are planned from this list and checked against it. Fix it before planning: remove what's wrong, add what's missing.":"Read the brief first to see what it asks for, or go straight to planning — it's read automatically."),
+    stale?h("p",{class:"err"},"The brief changed since this list was made — re-read it."):null,
+    Object.keys(CK_TYPES).map(k=>{ const l=items.filter(i=>i.type===k); return l.length?h("div",{style:"margin-top:10px"},h("b",null,CK_TYPES[k]),h("ul",{style:"margin:4px 0 0;padding-left:18px"},l.map(i=>h("li",{style:"margin:2px 0"},(i.cut==="all"?"":cutLabel(i.cut)+" only — ")+i.text+" ",h("button",{class:"btn ghost small","aria-label":"Remove: "+i.text,onclick:()=>{ c.items.splice(c.items.indexOf(i),1); save(); render(); }},"✕"))))):null; }),
+    h("div",{class:"row",style:"margin-top:12px"},ty,cu,add,h("button",{class:"btn small",onclick:doAdd},"Add")));
+}
+function briefPanel(c){
+  if(!ckItems().length&&S.project.copyMode!=="mine") return null;
+  const all=ckFor(c).filter(i=>CK_CHECKED.has(i.type)), miss=uncovered(c), cm=copyMissing(c), pre=cutLabel(c).toLowerCase()+"-";
+  const probs=((ck()&&ck().problems)||[]).filter(p=>p.key.toLowerCase().startsWith(pre));
+  const li=(...k)=>h("li",{style:"margin:3px 0"},...k);
+  return h("div",{class:"panel",style:"margin-top:12px"},
+    h("div",{class:"row"},h("b",null,"Brief check — "+cutLabel(c)),all.length?h("span",{class:"counter"+(miss.length?" over":"")},(all.length-miss.length)+" / "+all.length+" brief items covered"):null,h("span",{class:"spacer"}),h("button",{class:"btn small",disabled:!SAMPLE||!hasBrief(),onclick:e=>recheckBrief(e.currentTarget)},"Re-check against the brief")),
+    miss.length?h("div",null,h("p",{class:"note",style:"margin:8px 0 0"},"In the brief, but no shot covers it:"),h("ul",{style:"margin:4px 0 0;padding-left:18px"},miss.map(i=>li(h("b",null,CK_TYPES[i.type]+": "),i.text+" ",h("button",{class:"btn ghost small",onclick:()=>addShotFor(i,c)},"Add a shot"),h("button",{class:"btn ghost small",onclick:()=>{ i.ok=Object.assign({},i.ok,{[c]:true}); save(); render(); }},"Not needed"))))):null,
+    cm.length?h("div",null,h("p",{class:"note",style:"margin:8px 0 0"},"Your on-screen text that isn't on a shot yet:"),h("ul",{style:"margin:4px 0 0;padding-left:18px"},cm.map(l=>li(h("b",null,l.type+": "),l.text+" ",h("button",{class:"btn ghost small",onclick:()=>{ S.shots.push({cut:c,id:uid(),desc:"",purpose:"",edited:true,options:[],recommended:null,selected:null,manual:false,scene:(shotsOf(c).slice(-1)[0]||{}).scene||1,shotType:"Full screen",sound:"None",soundDesc:"",superType:l.type,superText:l.text,sfx:"",notes:"",status:"Needs capture",confirm:[],covers:[]}); save(); render(); }},"Add as a shot"))))):null,
+    probs.length?h("div",null,h("p",{class:"note",style:"margin:8px 0 0"},"Doesn't match the brief:"),h("ul",{style:"margin:4px 0 0;padding-left:18px"},probs.map(p=>li(h("b",null,p.key+": "),p.problem)))):null,
+    !miss.length&&!cm.length&&!probs.length?h("p",{class:"note",style:"margin:6px 0 0"},"Every brief item for this trailer is covered."):null);
+}
+function copyPanel(){
+  const p=S.project; if(!p.copy) p.copy={}; const mode=p.copyMode||"ai", cap=Number(p.supersCap)||5;
+  const opt=(m,title,sub)=>h("label",{class:"row",style:"align-items:flex-start;gap:8px;font-size:14px;cursor:pointer;flex-wrap:nowrap"},h("input",{type:"radio",name:"copyMode",checked:mode===m,onchange:()=>{ p.copyMode=m; save(); render(); }}),h("span",null,h("b",null,title),h("br"),h("span",{class:"note"},sub)));
+  return h("div",{class:"wide panel"},
+    h("b",null,"On-screen text"),h("span",{class:"note"}," — lower thirds, title cards and the end card"),
+    h("div",{style:"display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:10px"},
+      opt("ai","Ask AI to write it","Written from the brief, in the game's voice. You can edit every line."),
+      opt("mine","I'll write it","Your lines are used word for word. Nothing is added or reworded.")),
+    mode==="mine"?h("div",{class:"grid2",style:"margin-top:12px"},cuts().map(t=>{ const ta=h("textarea",{rows:6,placeholder:"One line per card, in trailer order\nMEET YOUR QUOTA\nTitle: THE SUN IS GONE\nEnd card: OUT OCTOBER 27 — WISHLIST NOW"}); ta.value=p.copy[t]||""; const n=h("span",{class:"h"});
+      const upd=()=>{ const l=copyLines(t), lt=l.filter(x=>x.type==="Lower Thirds").length; n.textContent=lt+" / "+cap+" lower thirds"+(l.length>lt?" · "+(l.length-lt)+" title/end card(s)":""); n.className=lt>cap?"err":"h"; };
+      ta.addEventListener("input",e=>{ p.copy[t]=e.target.value; save(); upd(); }); upd(); return h("label",{class:"f"},"On-screen text — "+cutLabel(t),n,ta); })):null,
+    mode==="mine"?h("p",{class:"note"},'Start a line with "Title:" for a title card or "End card:" for the end card. Everything else is a lower third.'):null);
+}
 async function analyse(){
   if (!SAMPLE){ return; }
   busy=true; logLines=[]; setProg(0); render();
   try{
     logIt("Reading the brief…");
+    try{ const c=await readBrief(); if(c) logIt("Brief checklist: "+c.items.length+" requirements."); }
+    catch(e){ if(e&&e.code==="rate_limited") throw e; logIt("Couldn't list the brief's requirements ("+((e&&e.message)||"error")+") — planning from the brief text only."); }
     await extractFrames(); save();
     let sheets=[];
     if (S.frames.length){ logIt("Building "+Math.ceil(S.frames.length/16)+" contact sheet(s) from "+S.frames.length+" frames…"); sheets=await contactSheets(S.frames); }
     setProg(0.55);
     const index=S.frames.filter(f=>f.dataUrl).map(f=>f.id+" | "+f.sourceName+" | "+(f.t!=null?tc(f.t):"screenshot")).join("\n");
     const linked=S.sources.filter(isLink).map(x=>"- "+x.name+" ("+(x.linkType||"link")+")").join("\n");
-    const prompt=RULES+"\n\nPROJECT\n"+projectText()+"\n\nFRAMES (labelled on the contact sheets)\n"+(index||"(no frames — write shots as capture requests with empty options)")+(linked?"\n\nLINKED FOOTAGE (not viewable — names only; the editor will attach frames from these):\n"+linked+"\nDon't guess what these files contain. Leave options empty for shots that depend on them.":"")+
+    const prompt=RULES+"\n\nPROJECT\n"+projectText()+(ckItems().length?"\n\nBRIEF CHECKLIST (the script is judged against this)\n"+ckText():"")+"\n\nFRAMES (labelled on the contact sheets)\n"+(index||"(no frames — write shots as capture requests with empty options)")+(linked?"\n\nLINKED FOOTAGE (not viewable — names only; the editor will attach frames from these):\n"+linked+"\nDon't guess what these files contain. Leave options empty for shots that depend on them.":"")+
 `\n\nReturn ONLY JSON:
 {"analysis":{"purpose":"","sellingPoints":[""],"tone":"","visualPriorities":[""]},
- "cuts":[{"cut":"RDA","shots":[{"description":"","purpose":"","options":[{"frame":"F001","reason":""}],"recommended":"F001","scene":1,"shotType":"Full screen","graphics":"None","onScreen":"","sound":"Music","soundDescription":"","notes":"","needsConfirmation":[""]}]}],
+ "cuts":[{"cut":"RDA","shots":[{"description":"","covers":["B1"],"purpose":"","options":[{"frame":"F001","reason":""}],"recommended":"F001","scene":1,"shotType":"Full screen","graphics":"None","onScreen":"","sound":"Music","soundDescription":"","notes":"","needsConfirmation":[""]}]}],
  "music":[{"option":"Option 1","direction":"","mood":"","energy":"","startPoint":"","transitions":"","notes":""}],
  "missing":["footage the brief needs that the sources don't show"]}
-Give 3 distinct music options. Use exactly these cut names: "+cuts().map(cutLabel).join(", ")+". Shots in trailer order, sized to each cut's target duration.`;
+Give 3 distinct music options. Use exactly these cut names: "+cuts().map(cutLabel).join(", ")+". Shots in trailer order, sized to each cut's target duration.${ckItems().length?" Before answering, go through the checklist one ID at a time and make sure each is covered in the right cut.":""}`;
     logIt("Asking Claude to plan the shots… (this can take a minute)");
     const out=await SAMPLE.json(prompt,{images:sheets.length?sheets:undefined,modelTier:"complex",onText:()=>setProg(Math.min(0.95,progress+0.01))});
-    const valid=new Set(S.frames.map(f=>f.id));
-    S.analysis=out.analysis||null; S.missing=out.missing||[];
+    const valid=new Set(S.frames.map(f=>f.id)), ckIds=new Set(ckItems().map(i=>i.id));
+    S.analysis=out.analysis||null; S.missing=out.missing||[]; if(ck()) ck().problems=[];
     const byLabel={}; cuts().forEach(t=>byLabel[cutLabel(t).toLowerCase()]=t);
     const groups=(out.cuts||[]).length?out.cuts:[{cut:cutLabel(cuts()[0]),shots:out.shots||[]}];
     S.shots=groups.flatMap((g,gi)=>{ const cut=byLabel[String(g.cut||"").toLowerCase()]||cuts()[Math.min(gi,cuts().length-1)]; return (g.shots||[]).map(s=>{ const opts=distinctOpts((s.options||[]).filter(o=>valid.has(o.frame))).slice(0,5); const rec=valid.has(s.recommended)?s.recommended:(opts[0]&&opts[0].frame)||null;
-      return {id:uid(),desc:s.description||"",purpose:s.purpose||"",edited:false,options:opts,recommended:rec,selected:rec,manual:false,scene:Number(s.scene)||1,shotType:SHOT_TYPES.includes(s.shotType)?s.shotType:"Full screen",superType:SUPER_TYPES.includes(s.graphics)?s.graphics:"None",superText:s.onScreen||"",sound:SOUNDS.includes(s.sound)?s.sound:"None",soundDesc:s.soundDescription||"",notes:s.notes||"",status:rec?"Proposed":"Needs capture",confirm:(s.needsConfirmation||[]).filter(Boolean),cut}; }); });
+      return {id:uid(),desc:String(s.description||"").trim(),covers:(Array.isArray(s.covers)?s.covers:[]).map(String).filter(i=>ckIds.has(i)),purpose:s.purpose||"",edited:false,options:opts,recommended:rec,selected:rec,manual:false,scene:Number(s.scene)||1,shotType:SHOT_TYPES.includes(s.shotType)?s.shotType:"Full screen",superType:SUPER_TYPES.includes(s.graphics)?s.graphics:"None",superText:s.onScreen||"",sound:SOUNDS.includes(s.sound)?s.sound:"None",soundDesc:s.soundDescription||"",notes:s.notes||"",status:rec?"Proposed":"Needs capture",confirm:(s.needsConfirmation||[]).filter(Boolean),cut}; }); });
+    applyMyCopy();
     S.activeCut=cuts()[0];
     S.music=(out.music||[]).map(m=>Object.assign({id:uid()},m));
     setProg(1); logIt("Done — "+S.shots.length+" shots proposed.");
+    if(ckItems().length) cuts().forEach(c=>{ const m=uncovered(c).length; logIt(cutLabel(c)+": "+(m?m+" brief item(s) not covered yet — listed on Review.":"every brief item covered.")); });
     save(); busy=false; go(3);
   }catch(e){
     busy=false; logIt("Stopped: "+(e&&e.code==="rate_limited"?"Too many requests — wait a minute and try again.":(e&&e.message)||"unknown error")); render();
@@ -822,6 +956,7 @@ function stepAnalyse(){
         h("button",{class:"btn"+(S.shots.length?"":" primary"),disabled:busy||!SAMPLE,onclick:analyse},busy?"Analysing…":S.shots.length?"Re-plan shots from scratch":"Analyse and suggest shots")),
       (busy||logLines.length)?h("div",{style:"margin-top:16px;display:flex;flex-direction:column;gap:10px"},h("div",{class:"bar",id:"bar"},h("i",{style:"width:"+Math.round(progress*100)+"%"})),h("div",{class:"log",id:"log"},logLines.join("\n"))):null
     ),
+    checklistPanel(),
     S.analysis?h("div",{class:"panel",style:"margin-top:16px"},h("h2",{style:"margin-top:0"},"How Claude read the brief"),
       h("p",null,h("b",null,"Purpose: "),S.analysis.purpose||""),
       h("p",null,h("b",null,"Tone: "),S.analysis.tone||""),
@@ -877,15 +1012,18 @@ function shotCard(s,i,list){
   const optFrames=s.options.map(o=>frameById(o.frame)).filter(Boolean);
   const extra=s.selected&&s.selected!=="none"&&!s.options.some(o=>o.frame===s.selected)?frameById(s.selected):null;
   const selOpt=s.options.find(o=>o.frame===s.selected);
-  const desc=h("textarea",{rows:3,oninput:e=>{s.desc=e.target.value; s.edited=true; save();}}); desc.value=s.desc;
+  const wc=h("span",{class:"h"}), wcUp=()=>{ const n=words(s.desc); wc.textContent=n>14?n+" words — keep it to one short line for the devs":""; };
+  const desc=h("textarea",{rows:2,oninput:e=>{s.desc=e.target.value; s.edited=true; save(); wcUp();}}); desc.value=s.desc; wcUp();
   const notes=h("textarea",{rows:2,oninput:e=>{s.notes=e.target.value; save();}}); notes.value=s.notes;
   const move=(d)=>{ const o=list[i+d]; if(!o) return; const a=S.shots.indexOf(s), b=S.shots.indexOf(o); [S.shots[a],S.shots[b]]=[S.shots[b],S.shots[a]]; save(); render(); };
   const dropOn=e=>{ e.preventDefault(); e.currentTarget.style.outline=""; if(e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files.length) addScreenshots(s,e.dataTransfer.files); };
   return h("article",{class:"shot","data-sid":s.id,"aria-label":"Shot "+pad(i+1),ondragover:e=>{ if([...(e.dataTransfer&&e.dataTransfer.types||[])].includes("Files")){ e.preventDefault(); e.currentTarget.style.outline="2px dashed var(--indigo)"; } },ondragleave:e=>{ e.currentTarget.style.outline=""; },ondrop:dropOn},
     h("div",{class:"num"},pad(i+1),h("button",{onclick:()=>move(-1),"aria-label":"Move up",disabled:i===0},"▲"),h("button",{onclick:()=>move(1),"aria-label":"Move down",disabled:i===list.length-1},"▼"),h("button",{onclick:()=>{ if(confirm("Delete shot "+pad(i+1)+"?")){ S.shots.splice(S.shots.indexOf(s),1); save(); render(); } },"aria-label":"Delete shot"},"✕")),
     h("div",{class:"body"},
-      h("label",{class:"f"},"Brief / description — what devs need to record",desc),
+      h("label",{class:"f"},"What the devs record",wc,desc),
+      s.descLong?h("div",{class:"note"},"Simplified. ",h("button",{class:"btn ghost small",style:"padding:0 4px",onclick:()=>{ s.desc=s.descLong; delete s.descLong; save(); render(); }},"Restore the longer version")):null,
       s.purpose?h("div",{class:"purpose"},"Why it's here: "+s.purpose):null,
+      (s.covers||[]).some(id=>ckItems().some(x=>x.id===id))?h("div",{class:"chips"},s.covers.map(id=>{ const i=ckItems().find(x=>x.id===id); return i?h("span",{class:"chip",style:"background:var(--lav);color:var(--indigo)",title:CK_TYPES[i.type]+": "+i.text},"Brief: "+(i.text.length>48?i.text.slice(0,46)+"…":i.text)):null; })):(ckItems().length&&s.desc.trim()?h("div",{class:"note"},"Not tied to anything in the brief — check it belongs."):null),
       h("div",{class:"strip"},
         s.selected==="none"?h("div",{class:"empty"},"Marked as no screenshot needed."):
         (optFrames.length||extra)?h("div",{class:"frames"},optFrames.map((f,k)=>frameBtn(f,s,"ABCDEFGHIJKLMNOPQRSTUVWXYZ"[k]||String(k+1))),extra?frameBtn(extra,s,"Manual"):null):h("div",{class:"empty"},"No matching frame in the sources. This shot needs new capture.")),
@@ -1132,12 +1270,13 @@ function stepReview(){
     h("h1",null,"Review shots"),
     h("p",{class:"lede"},"Pick a still for each shot."),
     cuts().length>1?h("div",{class:"row",role:"tablist",style:"margin-bottom:6px"},cuts().map(t=>h("button",{class:"btn"+(t===ac?" primary":""),role:"tab","aria-selected":t===ac?"true":"false",onclick:()=>{S.activeCut=t; save(); render();}},cutLabel(t)+" · "+shotsOf(t).length))):null,
-    h("div",{class:"toolbar row"},h("span",{class:"counter",id:"supCount"},cutLabel(ac)+" lower thirds "+n+" / "+cap),h("span",{class:"counter"},list.length+" shots"+(S.project.durations[ac]?" · "+S.project.durations[ac]:"")),h("span",{class:"spacer"}),h("button",{class:"btn small primary",disabled:!SAMPLE,onclick:()=>fillFrames()},"Auto-select frames for all shots"),h("button",{class:"btn small",onclick:()=>openWorkspace(null)},"Open capture workspace"),h("button",{class:"btn small",onclick:addShot},"Add a shot"),h("button",{class:"btn small primary",onclick:()=>go(4)},"Continue to music")),
+    h("div",{class:"toolbar row"},h("span",{class:"counter",id:"supCount"},cutLabel(ac)+" lower thirds "+n+" / "+cap),h("span",{class:"counter"},list.length+" shots"+(S.project.durations[ac]?" · "+S.project.durations[ac]:"")),h("span",{class:"spacer"}),h("button",{class:"btn small primary",disabled:!SAMPLE,onclick:()=>fillFrames()},"Auto-select frames for all shots"),h("button",{class:"btn small",onclick:()=>openWorkspace(null)},"Open capture workspace"),h("button",{class:"btn small",disabled:!SAMPLE,title:"Rewrite long descriptions as one short line for the devs",onclick:e=>simplifyDescs(e.currentTarget)},"Simplify descriptions"),h("button",{class:"btn small",onclick:addShot},"Add a shot"),h("button",{class:"btn small primary",onclick:()=>go(4)},"Continue to music")),
+    briefPanel(ac),
     S.missing.length?h("div",{class:"panel",style:"margin-top:12px"},h("b",null,"Footage the brief needs that the sources don't show"),h("ul",null,S.missing.map(m=>h("li",null,m)))):null,
     list.length?list.map((x,i)=>shotCard(x,i,list)):h("p",{class:"note"},"No shots in this cut yet.")
   ];
 }
-function addShot(){ S.shots.push({cut:activeCut(),id:uid(),desc:"",purpose:"",edited:true,options:[],recommended:null,selected:null,manual:false,scene:(shotsOf(activeCut()).slice(-1)[0]||{}).scene||1,shotType:"Full screen",sound:"None",soundDesc:"",superType:"None",superText:"",sfx:"",notes:"",status:"Needs capture",confirm:[]}); save(); if(S.step!==3) go(3); else render(); }
+function addShot(){ S.shots.push({cut:activeCut(),id:uid(),desc:"",covers:[],purpose:"",edited:true,options:[],recommended:null,selected:null,manual:false,scene:(shotsOf(activeCut()).slice(-1)[0]||{}).scene||1,shotType:"Full screen",sound:"None",soundDesc:"",superType:"None",superText:"",sfx:"",notes:"",status:"Needs capture",confirm:[]}); save(); if(S.step!==3) go(3); else render(); }
 
 /* ---------- step 5: music ---------- */
 async function regenMusic(btn){
@@ -1239,6 +1378,9 @@ function qc(){
   items.push([!!S.project.game,"Game title set"]);
   cuts().forEach(c=>items.push([shotsOf(c).length>0,cutLabel(c)+": "+shotsOf(c).length+" shots"+(S.project.durations[c]?" for "+S.project.durations[c]:"")]));
   items.push([noDesc===0,noDesc?noDesc+" shot(s) have no description":"Every shot has a description"]);
+  const long=S.shots.filter(s=>words(s.desc)>20).length; items.push([long===0,long?long+" description(s) run over 20 words — simplify them for the devs (Review)":"Descriptions are short enough for the devs"]);
+  if(ckItems().length) cuts().forEach(c=>{ const m=uncovered(c).length; items.push([m===0,cutLabel(c)+": "+(m?m+" brief item(s) not covered by any shot":"every brief item is covered")]); });
+  if(S.project.copyMode==="mine") cuts().forEach(c=>{ const m=copyMissing(c).length; items.push([m===0,cutLabel(c)+": "+(m?m+" of your on-screen lines aren't on a shot":"all your on-screen text is placed")]); });
   cuts().forEach(c=>items.push([supersUsed(c)<=cap,cutLabel(c)+" lower thirds "+supersUsed(c)+" / "+cap]));
   items.push([noFrame===0,noFrame?noFrame+" shot(s) have no frame and aren't marked \"no screenshot\"":"Every shot has a frame or is marked no screenshot"]);
   items.push([conf===0,conf?conf+" item(s) still need confirmation":"Nothing flagged for confirmation"]);
@@ -1410,8 +1552,32 @@ const FONT_CHOICES=["Pixelify Sans","Press Start 2P","Silkscreen","Bebas Neue","
 const SINGLE_WEIGHT=new Set(["Press Start 2P","Silkscreen","Bebas Neue","Anton","Archivo Black","Bungee","Rubik Mono One","Audiowide","Russo One","Righteous","Creepster","Special Elite"]);
 const PLATES=["none","bar","box","outline","underline"];
 const POSITIONS=["lower-left","lower-center","center","upper-left","upper-center"];
-const DEFAULT_STYLE={font:"Bebas Neue",weight:700,size:84,upper:true,tracking:0.06,text:"#FFFFFF",plate:"bar",plateColor:"#08071A",plateOpacity:0.85,accent:"#FF9999",position:"lower-left",shadow:true,why:""};
-function sty(){ if(!S.style) S.style=Object.assign({},DEFAULT_STYLE); return S.style; }
+const DEFAULT_STYLE={font:"Bebas Neue",weight:700,size:84,upper:true,tracking:0.06,text:"#FFFFFF",plate:"bar",plateColor:"#08071A",plateOpacity:0.85,accent:"#FF9999",position:"lower-left",shadow:true,why:"",types:{title:{position:"center",size:132,plate:"none"},end:{position:"center",size:110,plate:"none"}}};
+const freshStyle=()=>JSON.parse(JSON.stringify(DEFAULT_STYLE));
+function sty(){ if(!S.style) S.style=freshStyle(); return S.style; }
+/* Title cards and the end card get their own placement, size and plate on top of the shared look. */
+const typeKey=s=>!s?null:(s.superType==="Title Card"||s.superType==="Intro")?"title":s.superType==="End-card"?"end":null;
+const hexLum=hex=>{ const n=parseInt(String(hex).slice(1),16), f=v=>{ v/=255; return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4); }; return 0.2126*f(n>>16&255)+0.7152*f(n>>8&255)+0.0722*f(n&255); };
+const contrast=(a,b)=>{ const x=hexLum(a), y=hexLum(b); return (Math.max(x,y)+0.05)/(Math.min(x,y)+0.05); };
+/* Colours measured from the game's own frames, so the cards sit inside its palette. */
+async function gamePalette(){
+  const pick=[], add=f=>{ if(f&&f.dataUrl&&!pick.includes(f)&&pick.length<8) pick.push(f); };
+  S.shots.forEach(s=>{ if(s.selected&&s.selected!=="none") add(frameById(s.selected)); });
+  S.frames.filter(f=>f.t==null).forEach(add);
+  const step=Math.max(1,Math.floor(S.frames.length/8)); for(let i=0;i<S.frames.length;i+=step) add(S.frames[i]);
+  if(!pick.length) return null;
+  const buckets=new Map(), c=document.createElement("canvas"); c.width=64; c.height=36; const x=c.getContext("2d",{willReadFrequently:true});
+  for(const f of pick){ let im; try{ im=await loadImg(f.dataUrl); }catch(e){ continue; } x.drawImage(im,0,0,64,36); const d=x.getImageData(0,0,64,36).data;
+    for(let i=0;i<d.length;i+=4){ const k=(d[i]>>4)<<8|(d[i+1]>>4)<<4|(d[i+2]>>4), b=buckets.get(k)||[0,0,0,0]; b[0]++; b[1]+=d[i]; b[2]+=d[i+1]; b[3]+=d[i+2]; buckets.set(k,b); } }
+  const cols=[...buckets.values()].map(b=>{ const r=b[1]/b[0], g=b[2]/b[0], bl=b[3]/b[0], mx=Math.max(r,g,bl), mn=Math.min(r,g,bl); return {n:b[0],r,g,b:bl,sat:mx?(mx-mn)/mx:0,val:mx/255}; }).sort((a,b)=>b.n-a.n);
+  if(!cols.length) return null;
+  const far=(a,list)=>list.every(o=>Math.abs(a.r-o.r)+Math.abs(a.g-o.g)+Math.abs(a.b-o.b)>90);
+  const main=[]; for(const k of cols){ if(far(k,main)) main.push(k); if(main.length>=5) break; }
+  const total=cols.reduce((a,k)=>a+k.n,0), score=k=>k.sat*k.val*Math.log(k.n+1);
+  const vivid=[]; for(const k of cols.filter(k=>k.n>total*0.004&&k.sat>0.45&&k.val>0.45).sort((a,b)=>score(b)-score(a))){ if(far(k,vivid)) vivid.push(k); if(vivid.length>=3) break; }
+  const hx=k=>"#"+[k.r,k.g,k.b].map(v=>Math.round(v).toString(16).padStart(2,"0")).join("").toUpperCase();
+  return {main:main.map(hx),vivid:vivid.map(hx),frames:pick};
+}
 const fontWeight=st=>SINGLE_WEIGHT.has(st.font)?400:((st.weight||700)>=600?700:400); // every listed family ships 400 and 700
 const loadedFonts=new Set();
 async function ensureFont(st){
@@ -1495,8 +1661,8 @@ async function overlayPNG(s,W=1920,H=1080){ const st=sty(); await ensureFont(st)
 function aePostScript(st){ if(st.customFont&&st.font===st.customFont.name&&st.customFont.ps) return st.customFont.ps; const base=st.font.replace(/\s+/g,""); return SINGLE_WEIGHT.has(st.font)?base+"-Regular":base+(fontWeight(st)>=700?"-Bold":"-Regular"); }
 function designAE(items,st){
   const rgb=c=>{ const n=parseInt(String(c).slice(1),16); return "["+[(n>>16&255)/255,(n>>8&255)/255,(n&255)/255].map(v=>v.toFixed(4)).join(",")+"]"; };
-  const comps=items.map(it=>{ const L=layoutSuper(it.text,it.st||st,1920,1080), b=L.box;
-    return `{name:${JSON.stringify(it.name)},text:${JSON.stringify(L.lines.join("\r"))},still:${JSON.stringify(it.still||"")},bx:${b.x.toFixed(1)},by:${b.y.toFixed(1)},bw:${b.w.toFixed(1)},bh:${b.h.toFixed(1)},tx:${(L.anchor==="middle"?b.x+b.w/2:b.x+L.padX).toFixed(1)},ty:${(b.y+L.padY+L.fs*0.86).toFixed(1)}}`; }).join(",\n  ");
+  const comps=items.map(it=>{ const cs=it.st||st, L=layoutSuper(it.text,cs,1920,1080), b=L.box;
+    return `{size:${L.fs},plate:${JSON.stringify(cs.plate)},center:${cs.position.endsWith("center")},name:${JSON.stringify(it.name)},text:${JSON.stringify(L.lines.join("\r"))},still:${JSON.stringify(it.still||"")},bx:${b.x.toFixed(1)},by:${b.y.toFixed(1)},bw:${b.w.toFixed(1)},bh:${b.h.toFixed(1)},tx:${(L.anchor==="middle"?b.x+b.w/2:b.x+L.padX).toFixed(1)},ty:${(b.y+L.padY+L.fs*0.86).toFixed(1)}}`; }).join(",\n  ");
   return `// Tech Script Generator — builds one After Effects comp per on-screen text card.
 // File > Scripts > Run Script File… and pick this file. Keep it in the same folder as the "stills" folder.
 // Font: ${st.font} (${aePostScript(st)}). Install it first (Google Fonts / Adobe Fonts) so the text layer uses it.
@@ -1512,22 +1678,22 @@ for(var i=0;i<CARDS.length;i++){
   var c=CARDS[i];
   var comp=app.project.items.addComp(c.name,1920,1080,1,5,30); comp.parentFolder=folder;
   if(c.still){ var f=new File(here.fsName+"/"+c.still); if(f.exists){ var foot=app.project.importFile(new ImportOptions(f)); foot.parentFolder=folder; var bg=comp.layers.add(foot); bg.name="Reference still (guide)"; bg.guideLayer=true; var s=Math.max(1920/foot.width,1080/foot.height)*100; bg.property("Scale").setValue([s,s]); } }
-  if(ST.plate!=="none"){
+  if(c.plate!=="none"){
     var sh=comp.layers.addShape(); sh.name="Plate";
     var g=sh.property("Contents").addProperty("ADBE Vector Group");
     var r=g.property("Contents").addProperty("ADBE Vector Shape - Rect");
-    var isLine=ST.plate==="underline";
-    r.property("Size").setValue(isLine?[c.bw-0,Math.max(4,ST.size*0.08)]:[c.bw,c.bh]);
-    r.property("Position").setValue([c.bx+c.bw/2,isLine?c.by+c.bh-ST.size*0.12:c.by+c.bh/2]);
-    if(ST.plate==="outline"){ var st=g.property("Contents").addProperty("ADBE Vector Graphic - Stroke"); st.property("Color").setValue(ST.accent); st.property("Stroke Width").setValue(5); }
+    var isLine=c.plate==="underline";
+    r.property("Size").setValue(isLine?[c.bw-0,Math.max(4,c.size*0.08)]:[c.bw,c.bh]);
+    r.property("Position").setValue([c.bx+c.bw/2,isLine?c.by+c.bh-c.size*0.12:c.by+c.bh/2]);
+    if(c.plate==="outline"){ var st=g.property("Contents").addProperty("ADBE Vector Graphic - Stroke"); st.property("Color").setValue(ST.accent); st.property("Stroke Width").setValue(5); }
     else { var fl=g.property("Contents").addProperty("ADBE Vector Graphic - Fill"); fl.property("Color").setValue(isLine?ST.accent:ST.plateColor); fl.property("Opacity").setValue(isLine?100:ST.plateOpacity); }
-    if(ST.plate==="bar"){ var g2=sh.property("Contents").addProperty("ADBE Vector Group"); var r2=g2.property("Contents").addProperty("ADBE Vector Shape - Rect"); r2.property("Size").setValue([c.bw,6]); r2.property("Position").setValue([c.bx+c.bw/2,c.by+c.bh-3]); var f2=g2.property("Contents").addProperty("ADBE Vector Graphic - Fill"); f2.property("Color").setValue(ST.accent); }
+    if(c.plate==="bar"){ var g2=sh.property("Contents").addProperty("ADBE Vector Group"); var r2=g2.property("Contents").addProperty("ADBE Vector Shape - Rect"); r2.property("Size").setValue([c.bw,6]); r2.property("Position").setValue([c.bx+c.bw/2,c.by+c.bh-3]); var f2=g2.property("Contents").addProperty("ADBE Vector Graphic - Fill"); f2.property("Color").setValue(ST.accent); }
   }
   var t=comp.layers.addText(c.text); t.name="Super text";
   var d=t.property("Source Text").value;
   try{ d.font=ST.font; }catch(e){}
-  d.fontSize=ST.size; d.fillColor=ST.text; d.applyFill=true; d.applyStroke=false; d.tracking=ST.tracking;
-  d.justification=ST.center?ParagraphJustification.CENTER_JUSTIFY:ParagraphJustification.LEFT_JUSTIFY;
+  d.fontSize=c.size; d.fillColor=ST.text; d.applyFill=true; d.applyStroke=false; d.tracking=ST.tracking;
+  d.justification=c.center?ParagraphJustification.CENTER_JUSTIFY:ParagraphJustification.LEFT_JUSTIFY;
   t.property("Source Text").setValue(d);
   t.property("Position").setValue([c.tx,c.ty]);
   if(ST.shadow){ var ds=t.property("Effects").addProperty("ADBE Drop Shadow"); ds.property("Opacity").setValue(150); ds.property("Distance").setValue(3); ds.property("Softness").setValue(8); }
@@ -1581,9 +1747,25 @@ after_effects/build_supers.jsx — File > Scripts > Run Script File… in After 
   btn.disabled=false;
 }
 async function suggestStyle(btn,msg){
-  btn.disabled=true; msg.textContent="Reading the brief for the game's look…"; msg.className="note";
+  btn.disabled=true; msg.textContent="Looking at the game's art and colours…"; msg.className="note";
   try{
-    const out=await SAMPLE.json(`Answer with valid JSON only.\nYou design on-screen text cards (supers) for a game trailer so they match the game's art style.\n\nPROJECT\n${projectText()}\n\nPick ONE font from this list only: ${FONT_CHOICES.join(", ")}.\nReturn ONLY JSON: {"font":"","weight":700,"upper":true,"tracking":0.06,"size":84,"text":"#RRGGBB","plate":"${PLATES.join("|")}","plateColor":"#RRGGBB","plateOpacity":0.85,"accent":"#RRGGBB","position":"${POSITIONS.join("|")}","shadow":true,"why":"one sentence"}`,{modelTier:"quick",cache:false});
+    const pal=await gamePalette(); let sheets;
+    if(pal){ try{ sheets=await contactSheets(pal.frames); }catch(e){ sheets=undefined; } }
+    const tj=`{"position":"center|upper-center|lower-center","size":120,"plate":"${PLATES.join("|")}"}`;
+    const out=await SAMPLE.json(`Answer with valid JSON only.
+You are a motion designer making the on-screen graphics for a game trailer: lower thirds, title cards and the end card. They must look like they belong to THIS game — its art style, its UI and its mood — not a generic template.
+
+PROJECT
+${projectText()}
+${pal?`
+The attached sheet shows frames from the game. Look at the art style (pixel art, hand-drawn, realistic, low-poly…), the shapes and lettering of its HUD and menus, and the mood.
+COLOURS MEASURED FROM THOSE FRAMES — most common: ${pal.main.join(", ")}${pal.vivid.length?"; most vivid: "+pal.vivid.join(", "):""}. Build plateColor and accent from these or close shades of them, so the cards sit inside the game's palette. The text must be clearly readable on the plate.`:`
+No game frames are available yet — work from the brief's description of the art style, setting and tone.`}
+
+Pick ONE font from this list only, the closest to the game's own lettering: ${FONT_CHOICES.join(", ")}.
+Guide: pixel art → Pixelify Sans, Press Start 2P, Silkscreen. Sci-fi or tech → Orbitron, Audiowide, Exo 2, Russo One. Horror or grim → Creepster, Special Elite. Fantasy or historical → Cinzel, Cormorant Garamond, Playfair Display. Loud action or arcade → Bebas Neue, Anton, Bungee, Archivo Black, Rubik Mono One. Friendly or cosy → Poppins, Righteous, Montserrat.
+Lower thirds sit over gameplay and must not hide the action. Title cards are full-screen statements. The end card holds the title, date and call to action.
+Return ONLY JSON: {"artStyle":"3-6 words","font":"","weight":700,"upper":true,"tracking":0.06,"size":84,"text":"#RRGGBB","plate":"${PLATES.join("|")}","plateColor":"#RRGGBB","plateOpacity":0.85,"accent":"#RRGGBB","position":"${POSITIONS.join("|")}","shadow":true,"titleCard":${tj},"endCard":${tj},"why":"one sentence naming what in the game this look comes from"}`,{images:sheets,modelTier:sheets?"default":"quick",cache:false});
     const st=sty();
     if(FONT_CHOICES.includes(out.font)) st.font=out.font;
     const hexOk=v=>/^#[0-9a-f]{6}$/i.test(v||"");
@@ -1592,8 +1774,51 @@ async function suggestStyle(btn,msg){
     ["size","tracking","plateOpacity","weight"].forEach(k=>{ if(typeof out[k]==="number"&&isFinite(out[k])) st[k]=out[k]; });
     st.size=Math.min(160,Math.max(36,st.size)); st.tracking=Math.min(0.3,Math.max(-0.05,st.tracking)); st.plateOpacity=Math.min(1,Math.max(0,st.plateOpacity));
     if(typeof out.upper==="boolean") st.upper=out.upper; if(typeof out.shadow==="boolean") st.shadow=out.shadow;
-    st.why=out.why||""; save(); render();
+    // Readability is checked here, not left to the model.
+    const solid=(st.plate==="bar"||st.plate==="box")&&st.plateOpacity>=0.5;
+    if(solid&&contrast(st.text,st.plateColor)<4.5) st.text=contrast("#FFFFFF",st.plateColor)>=contrast("#0B0B0F",st.plateColor)?"#FFFFFF":"#0B0B0F";
+    if(!solid){ st.shadow=true; if(hexLum(st.text)<0.35) st.text="#FFFFFF"; }
+    if(solid&&contrast(st.accent,st.plateColor)<1.8&&pal){ const v=pal.vivid.concat(pal.main).find(c=>contrast(c,st.plateColor)>=1.8); if(v) st.accent=v; }
+    const types=freshStyle().types;
+    [["title",out.titleCard],["end",out.endCard]].forEach(([k,o])=>{ if(!o) return; if(POSITIONS.includes(o.position)) types[k].position=o.position; if(PLATES.includes(o.plate)) types[k].plate=o.plate; if(typeof o.size==="number"&&isFinite(o.size)) types[k].size=Math.min(200,Math.max(48,o.size)); });
+    st.types=types; st.mode="design";
+    st.why=[out.artStyle,out.why].filter(Boolean).join(" — ")+(pal?"":" (from the brief only — add stills for a closer match)"); save(); render();
   }catch(e){ msg.textContent="Couldn't suggest a look: "+((e&&e.message)||"unknown error"); msg.className="err"; btn.disabled=false; }
+}
+/* On-screen text written by the AI for every card slot; the editor picks which lines to take. */
+async function suggestCopy(btn,msg){
+  if(!S.shots.length){ msg.textContent="Plan the shots first — the text is written to fit them."; msg.className="err"; return; }
+  btn.disabled=true; msg.textContent="Writing on-screen text…"; msg.className="note";
+  try{
+    const cap=Number(S.project.supersCap)||5;
+    const shots=cuts().map(c=>cutLabel(c)+":\n"+shotsOf(c).map(s=>shotKey(s)+": "+(s.desc||"(no description)")+(hasSuper(s)?" | now: ["+s.superType+'] "'+s.superText+'"':"")).join("\n")).join("\n\n");
+    const out=await SAMPLE.json(`Answer with valid JSON only.
+You write the on-screen text for a game trailer: lower thirds over gameplay, title cards (full-screen statements) and the end card.
+Rules:
+- Write in the game's own voice and tone, taken from the brief. 2-6 words per card. No generic trailer lines ("An epic adventure awaits").
+- Each line lands one thing the brief asks for, and fits the shot it sits on.
+- Where the brief supplies wording, a tagline, a date, platforms or a call to action, use it word for word. Never invent dates, platforms, prices, player counts or features — if the end card needs one the brief doesn't give, put a placeholder in [SQUARE BRACKETS].
+- Per trailer: at most ${cap} lower thirds, at most 2 title cards, and one end card on the last shot.
+- type is one of: Lower Thirds, Title Card, End-card. Only use shot keys from the list.
+
+PROJECT
+${projectText().replace(/ON-SCREEN TEXT — written by the editor[\s\S]*?(?=\nRequired messaging:)/,"On-screen text: you write it, from the brief.")}
+${ckItems().length?"\nBRIEF CHECKLIST\n"+ckText()+"\n":""}
+SHOTS
+${shots}
+
+Return ONLY JSON: {"cards":[{"key":"RDA-03","type":"Lower Thirds","text":"","why":"under 10 words"}]}`,{modelTier:"default",cache:false});
+    const byKey={}; S.shots.forEach(s=>byKey[shotKey(s).toLowerCase()]=s);
+    const rows=(out.cards||[]).map(c=>({s:byKey[String(c.key||"").toLowerCase()],type:["Lower Thirds","Title Card","End-card"].includes(c.type)?c.type:"Lower Thirds",text:String(c.text||"").trim(),why:String(c.why||"")})).filter(r=>r.s&&r.text&&!r.s.superArt&&!(normTxt(r.s.superText)===normTxt(r.text)&&r.s.superType===r.type));
+    msg.textContent="";
+    if(!rows.length){ msg.textContent="The AI had nothing to change — the current text already fits."; btn.disabled=false; return; }
+    const boxes=rows.map(()=>h("input",{type:"checkbox",checked:true}));
+    openDialog("On-screen text from the AI",[
+      h("p",{class:"note"},"Tick the lines to use. Each one replaces the text on that shot; you can still edit it after."),
+      h("div",{style:"display:flex;flex-direction:column;gap:10px;margin:12px 0"},rows.map((r,i)=>h("label",{class:"row",style:"align-items:flex-start;gap:10px;flex-wrap:nowrap;cursor:pointer"},boxes[i],h("span",null,h("b",null,shotKey(r.s)+" · "+r.type+": "),r.text,h("br"),h("span",{class:"note"},(hasSuper(r.s)?'Replaces "'+r.s.superText+'". ':"")+r.why))))),
+      h("div",{class:"row"},h("button",{class:"btn primary",onclick:()=>{ rows.forEach((r,i)=>{ if(!boxes[i].checked) return; r.s.superType=r.type; r.s.superText=r.text; }); save(); $("#dlg").close(); render(); }},"Use ticked lines"),h("button",{class:"btn",onclick:()=>$("#dlg").close()},"Cancel"))]);
+  }catch(e){ msg.textContent="Couldn't write the text: "+((e&&e.message)||"unknown error"); msg.className="err"; }
+  btn.disabled=false;
 }
 function stepSupers(){
   const st=sty(); ensureFont(st).then(()=>refresh());
@@ -1634,21 +1859,26 @@ function stepSupers(){
   }
   function superTextDemo(){ return st.upper?(S.project.game||"Your game").toUpperCase()+" — COMING SOON":(S.project.game||"Your game")+" — coming soon"; }
   refresh();
-  const msg=h("p",{class:"note"}), dmsg=h("p",{class:"note"});
+  const msg=h("p",{class:"note"}), dmsg=h("p",{class:"note"}), cmsg=h("p",{class:"note",style:"margin:6px 0 0"});
   return [
     h("h1",null,"Supers"),
     h("p",{class:"lede"},"On-screen text in the game's look."),
     h("div",{class:"row",style:"margin-bottom:12px"},h("div",{role:"tablist",style:"display:inline-flex;background:var(--fill);border-radius:10px;padding:3px;gap:2px"},
       [["design","Simple design"],["psd","PSD template"]].map(([m,lab])=>h("button",{role:"tab","aria-selected":(st.mode||"design")===m?"true":"false",class:"btn small",style:(st.mode||"design")===m?"background:var(--paper);box-shadow:0 1px 3px rgba(0,0,0,.12)":"background:transparent",onclick:()=>{ st.mode=m; save(); render(); }},lab)))),
     isPsd(st)||st.mode==="psd"?psdPanel(refresh):h("div",{class:"panel"},
-      h("div",{class:"row"},h("b",null,"Look"),st.why?h("span",{class:"note"},st.why):null,h("span",{class:"spacer"}),h("button",{class:"btn primary small",disabled:!SAMPLE,onclick:e=>suggestStyle(e.currentTarget,msg)},"Suggest a look from the brief"),h("button",{class:"btn small",onclick:()=>{ S.style=Object.assign({},DEFAULT_STYLE); save(); render(); }},"Reset")),
+      h("div",{class:"row"},h("b",null,"Look"),st.why?h("span",{class:"note"},st.why):null,h("span",{class:"spacer"}),h("button",{class:"btn primary small",disabled:!SAMPLE,onclick:e=>suggestStyle(e.currentTarget,msg)},"Match the game's look"),h("button",{class:"btn small",onclick:()=>{ S.style=freshStyle(); save(); render(); }},"Reset")),
       msg,
       h("div",{class:"grid2",style:"margin-top:10px;grid-template-columns:repeat(auto-fill,minmax(180px,1fr))"},
         h("label",{class:"f"},"Font",selectOf("font",st.customFont?[st.customFont.name,...FONT_CHOICES]:FONT_CHOICES),h("button",{class:"btn ghost small",style:"align-self:flex-start;padding:2px 0",onclick:()=>fontUploader(cf=>{ st.customFont=cf; st.font=cf.name; save(); render(); })},"Upload font file")), fld("Size",range("size",36,160,2)), fld("Letter spacing",range("tracking",-0.05,0.3,0.01)),
         fld("Text colour",color("text")), fld("Plate",selectOf("plate",PLATES)), fld("Plate colour",color("plateColor")),
         fld("Plate opacity",range("plateOpacity",0,1,0.05)), fld("Accent",color("accent")), fld("Position",selectOf("position",POSITIONS)),
         h("div",{class:"f"},"Options",check("upper","ALL CAPS"),check("shadow","Drop shadow"))),
-      h("p",{class:"note"},"Draft look — devs see these marked as not final.")),
+      st.types?h("div",{class:"grid2",style:"margin-top:14px;grid-template-columns:repeat(auto-fill,minmax(260px,1fr))"},[["title","Title cards"],["end","End card"]].map(([k,lab])=>{ const T=st.types[k]; const setT=(f,v)=>{ T[f]=v; save(); refresh(); };
+        const sel=(f,opts)=>h("select",{"aria-label":lab+" "+f,onchange:e=>setT(f,e.target.value)},opts.map(o=>h("option",{value:o,selected:T[f]===o},o)));
+        const rg=h("input",{type:"range",min:48,max:200,step:2,value:T.size,"aria-label":lab+" size"}); rg.addEventListener("input",e=>setT("size",Number(e.target.value)));
+        return h("div",{class:"f"},lab,h("div",{class:"row",style:"flex-wrap:nowrap;gap:6px"},sel("position",POSITIONS),sel("plate",PLATES)),rg); })):h("div",{class:"row",style:"margin-top:12px"},h("button",{class:"btn small",onclick:()=>{ st.types=freshStyle().types; save(); render(); }},"Give title and end cards their own look")),
+      h("p",{class:"note"},"Lower thirds use the look above. Title cards and the end card share its font and colours, with their own position, plate and size. Draft look — devs see these marked as not final.")),
+    h("div",{class:"panel",style:"margin-top:12px"},h("div",{class:"row"},h("b",null,"On-screen text"),h("span",{class:"note"},S.project.copyMode==="mine"?"You're writing it yourself (set on the Brief step).":"Type it on each card below, or let the AI write it."),h("span",{class:"spacer"}),h("button",{class:"btn small",disabled:!SAMPLE,onclick:e=>suggestCopy(e.currentTarget,cmsg)},S.project.copyMode==="mine"?"Ask AI for ideas":"Write it with AI")),cmsg),
     h("div",{class:"row",style:"margin-top:16px"},h("b",null,items.length+" card(s)"),h("span",{class:"spacer"}),
       h("button",{class:"btn",onclick:e=>downloadAllCardPSDs(e.currentTarget,dmsg)},"Edit all in Photoshop"),
       h("button",{class:"btn",onclick:()=>uploadManyCardArt(dmsg)},"Upload edited cards"),
@@ -2054,7 +2284,9 @@ const cardAdj=s=>(s&&s.superAdj)||{dx:0,dy:0,scale:1};
 const isMoved=a=>!!(a&&(a.dx||a.dy||(a.scale||1)!==1));
 function psdBounds(st){ const ls=st.psd.layers; let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9; ls.forEach(l=>{ if(l.kind==="image"&&l.visible===false) return; x0=Math.min(x0,l.x); y0=Math.min(y0,l.y); x1=Math.max(x1,l.x+l.w); y1=Math.max(y1,l.y+l.h); }); return {cx:(x0+x1)/2,cy:(y0+y1)/2}; }
 function cardStyle(s){
-  const st=sty(), a=cardAdj(s); if(!isMoved(a)) return st;
+  let st=sty(); const a=cardAdj(s), tk=typeKey(s);
+  if(tk&&!isPsd(st)&&st.types&&st.types[tk]) st=Object.assign({},st,st.types[tk]);
+  if(!isMoved(a)) return st;
   const sc=a.scale||1;
   if(isPsd(st)){ const A=st.psdAdj, s0=(st.psd.fullFrame?1920/st.psd.W:1)*A.scale, c=psdBounds(st);
     return Object.assign({},st,{psdAdj:Object.assign({},A,{dx:A.dx+a.dx+c.cx*s0*(1-sc),dy:A.dy+a.dy+c.cy*s0*(1-sc),scale:A.scale*sc})}); }
