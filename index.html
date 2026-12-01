@@ -1856,7 +1856,7 @@ function artOption(art,why){
 function addArtOption(art,why){ const st=sty(), o=artOption(art,why); st.options=[o].concat((st.options||[]).filter(x=>!x.fromGame)); return o; }
 /* Pick the plate yourself: drag a box around one of the game's panels on a still. */
 function pickGameArt(){
-  const frames=S.frames.filter(f=>f.dataUrl);
+  const frames=S.frames.filter(f=>f.dataUrl).concat(refsOf().map((r,i)=>({id:r.id,dataUrl:r.dataUrl,sourceName:"Your reference "+(i+1),t:null})));
   if(!frames.length){ alert("Add stills or link the game folder first — the plate is cut from a game frame."); return; }
   let idx=Math.max(0,frames.findIndex(f=>f.t==null)), srcUrl=null, im=null, sel=null, down=null;
   const cv=h("canvas",{style:"width:100%;display:block;border-radius:8px;cursor:crosshair;touch-action:none;background:#000"});
@@ -1873,7 +1873,7 @@ function pickGameArt(){
   useBtn.addEventListener("click",async()=>{ useBtn.disabled=true; try{ const art=await artFromCrop(srcUrl,sel.x,sel.y,sel.w,sel.h,pix.checked); await ensureArt(art); const o=addArtOption(art,"The panel you picked from the game."); $("#dlg").close(); await applyStyleOption(o); }catch(e){ alert((e&&e.message)||"Couldn't use that box."); useBtn.disabled=false; } });
   const nav=d=>{ idx=(idx+d+frames.length)%frames.length; load(); };
   openDialog("Pick the plate from the game",[
-    h("p",{class:"note"},"Drag a tight box around one of the game's own panels, signs, buttons or banners. Its edges become the plate; the middle stretches to fit each line of text."),
+    h("p",{class:"note"},"Drag a tight box around one of the game's own panels, signs, buttons or banners — or around the plate in your reference. Its edges become the plate; the middle stretches to fit each line of text."),
     h("div",{class:"row",style:"margin:8px 0"},h("button",{class:"btn small",onclick:()=>nav(-1)},"‹ Previous frame"),h("button",{class:"btn small",onclick:()=>nav(1)},"Next frame ›"),info,h("span",{class:"spacer"}),h("label",{class:"row",style:"font-size:14px"},pix,"Pixel art (keep hard edges)")),
     cv,h("div",{class:"row",style:"margin-top:12px"},useBtn,h("button",{class:"btn",onclick:()=>$("#dlg").close()},"Cancel"))]);
   $("#dlg").classList.add("ws"); load();
@@ -2145,10 +2145,128 @@ Return ONLY JSON: {"artStyle":"","pixelArt":false,"uiLook":"","uiPanel":{"corner
   if(!fromGame&&!note&&all.length&&!(Array.isArray(survey.uiFrames)&&survey.uiFrames.length)&&!aiErr) note="None of these frames show the game's menus or HUD. Add a screenshot of its interface (menu, dialogue box, HUD) for a closer match.";
   const rec=opts.find(o=>o.name.toLowerCase()===String(ai.recommended||"").toLowerCase())||(String(ai.recommended||"").toLowerCase()==="from the game's ui"&&!fromGame?opts.find(o=>o.name==="Game UI panel"):null);
   if(rec){ rec.recommended=true; if(ai.why&&rec!==fromGame) rec.why=ai.why; if(!fromGame){ opts.splice(opts.indexOf(rec),1); opts.unshift(rec); } }
-  st.options=opts;
-  st.optionsFrom=[ai.artStyle||survey.artStyle,all.length?all.length+" screenshot and trailer frame(s) looked through":"no game frames yet — link the game folder or add stills"].filter(Boolean).join(" · ");
+  st.gameRead={accent:ai.accent,textColor:ai.textColor,font:ai.font,pixelArt:ai.pixelArt,upper:ai.upper,tracking:ai.tracking,size:ai.size,textTreatment:ai.textTreatment,outlineWeight:ai.outlineWeight,uiPanel:ai.uiPanel,uiLook:ai.uiLook};
+  st.study=Object.assign({},st.study,{artStyle:ai.artStyle||survey.artStyle||""});
+  let refOpts=[], refErr="";
+  if(refsOf().length&&SAMPLE){ say("Reading your style reference…"); try{ refOpts=await readReference(pal,ai); }catch(e){ refErr=(e&&e.message)||"AI error"; } }
+  sayRef(refErr?"Couldn't read the reference: "+refErr:refOpts.length?"Two designs from your reference are first in the list.":"",refErr?"err":"okc");
+  st.options=refOpts.concat(opts);
+  st.optionsFrom=[ai.artStyle||survey.artStyle,refOpts.length?refsOf().length+" reference(s) of yours":"",all.length?all.length+" screenshot and trailer frame(s) looked through":"no game frames yet — link the game folder or add stills"].filter(Boolean).join(" · ");
   st.study={artStyle:ai.artStyle||survey.artStyle||"",mood:survey.mood||"",era:survey.era||"",lettering:survey.lettering||"",uiLook:ai.uiLook||"",font:gameFont||(FONT_CHOICES.includes(ai.font)?ai.font:""),frames:close.map(c=>({id:c.f.id,why:c.why}))};
   styleBusy=false; say(aiErr?"The AI couldn't finish studying the game ("+aiErr+") — these come from the game's measured colours only.":note,aiErr?"err":"note"); save(); render();
+}
+/* ---------- style references: pictures of on-screen text the editor likes, by upload or link ---------- */
+const REF_MAX=6;
+const refsOf=()=>{ const st=sty(); if(!Array.isArray(st.refs)) st.refs=[]; return st.refs; };
+let refBusy=false, refNote="", refNoteCls="note";
+const sayRef=(t,cls)=>{ refNote=t; refNoteCls=cls||"note"; const el=$("#refMsg"); if(el){ el.textContent=t; el.className=refNoteCls; } };
+async function shrinkImg(src,max){ const im=await loadImg(src), sc=Math.min(1,(max||1024)/Math.max(im.width,im.height)), c=document.createElement("canvas"); c.width=Math.max(1,Math.round(im.width*sc)); c.height=Math.max(1,Math.round(im.height*sc)); const x=c.getContext("2d"); x.fillStyle="#1B1B1B"; x.fillRect(0,0,c.width,c.height); x.drawImage(im,0,0,c.width,c.height); return c.toDataURL("image/jpeg",0.82); }
+const blobUrl=b=>new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=rej; r.readAsDataURL(b); });
+function pushRef(dataUrl,name,url){ const refs=refsOf(); if(refs.length>=REF_MAX) return false; refs.push({id:"R"+uid().slice(0,5).toUpperCase(),name:String(name||"Reference").slice(0,80),url:url||"",dataUrl}); return true; }
+async function addRefFiles(files){
+  let n=0, bad=0;
+  for(const f of files){ if(refsOf().length>=REF_MAX) break;
+    try{
+      if(String(f.type).startsWith("image/")){ if(pushRef(await shrinkImg(await blobUrl(f)),f.name)) n++; }
+      else if(String(f.type).startsWith("video/")||/\.(mp4|mov|m4v|webm)$/i.test(f.name)){ const v=await openVideo(f), d=isFinite(v.duration)?v.duration:0; let got=0;
+        for(const q of [0.2,0.5,0.8]){ if(refsOf().length>=REF_MAX) break; try{ const u=await grab(v,d*q,Math.min(1024,v.videoWidth||1024)); if(pushRef(u,f.name+" at "+tc(d*q))){ n++; got++; } }catch(e){} }
+        try{ URL.revokeObjectURL(v.src); v.removeAttribute("src"); v.load(); }catch(e){} if(!got) bad++; }
+      else bad++;
+    }catch(e){ bad++; } }
+  return {n,bad};
+}
+async function addRefLink(link){
+  link=String(link||"").trim(); if(!/^https:\/\//i.test(link)) throw new Error("Paste a full link starting with https://");
+  const kind=linkKind(link), id=driveIdFrom(link); let n=0;
+  if(refsOf().length>=REF_MAX) throw new Error("You already have "+REF_MAX+" references. Remove one first.");
+  if(kind==="drive-folder"){ if(!MCP) throw new Error("Sign in with Google first.");
+    const imgs=(await walkFolder(id)).filter(f=>/^image\//.test(f.mimeType||"")||/\.(png|jpe?g|webp)$/i.test(f.title||"")); if(!imgs.length) throw new Error("No pictures in that folder.");
+    for(const f of imgs){ if(refsOf().length>=REF_MAX) break; try{ if(pushRef(await shrinkImg((await driveFile(f.id,f.mimeType||"image/png")).dataUrl),f.title,link)) n++; }catch(e){} } }
+  else if(kind==="drive-file"&&id){
+    const meta=await (await gfetch(DAPI+"/files/"+id+"?fields=name,mimeType&supportsAllDrives=true")).json();
+    if(!/^image\//.test(meta.mimeType||"")) throw new Error("That Drive file isn't a picture. For a video, download it and upload it here.");
+    if(pushRef(await shrinkImg((await driveFile(id,meta.mimeType)).dataUrl),meta.name,link)) n++; }
+  else{ const hd={headers:{Authorization:"Bearer "+(await token())}};
+    const r=await fetch("/api/ref?url="+encodeURIComponent(link),hd), j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||("Couldn't read that link ("+r.status+")."));
+    for(const u of j.images||[]){ if(refsOf().length>=REF_MAX) break; try{ const ir=await fetch("/api/ref?img="+encodeURIComponent(u),hd); if(!ir.ok) continue; if(pushRef(await shrinkImg(await blobUrl(await ir.blob())),j.title||kind,link)) n++; }catch(e){} } }
+  if(!n) throw new Error("Couldn't get a picture from that link. Save the picture and upload it instead.");
+  return n;
+}
+/* The reference's text graphics, read by the AI as settings. */
+async function readReference(pal,game){
+  const refs=refsOf().slice(0,4); if(!refs.length||!SAMPLE) return [];
+  const imgs=[]; for(const r of refs) imgs.push(await (await fetch(r.dataUrl)).blob());
+  const look=(sty().study&&sty().study.artStyle)||"";
+  const out=await SAMPLE.json(`Answer with valid JSON only.
+You are a motion designer. The editor has shared ${refs.length} reference image(s) of on-screen text graphics they like — lower thirds, title cards or captions from another trailer, game or design. This game's trailer text will be designed in that manner.
+Look ONLY at the text graphics in the references: the lettering, and whatever plate, bar, box, frame or line sits behind or beside it. Ignore the footage or artwork behind them. If the images differ, describe the style most of them share. If an image shows no text graphic at all, take its overall graphic style instead.
+The game this is for: ${S.project.game||"(not given)"}${look?" — "+look:""}.
+
+Describe the reference's text graphics as settings:
+- refLook: one short sentence on what the text graphic looks like (plate shape, lettering, colours, where it sits).
+- plate: what sits behind the text — "none" (lettering only), "panel" (a filled plate with its own border, corners or trim), "box" (a plain filled rectangle), "bar" (a dark strip with a coloured line along its bottom), "outline" (an unfilled frame around the text) or "underline" (a line under the text).
+- corner ("square", "rounded" or "pill"), border (thickness 0-3), inner (true if the plate has a second inner edge or bevel), trim ("none", "line" = accent line along the bottom, "side" = accent block on the left, "highlight" = light line along the top, "caps" = overhanging strips above and below), opacity (0.4-1; lower if the plate is see-through).
+- plateColor, borderColor, textColor, accent: the colours the reference uses, as #RRGGBB.
+- textTreatment: "outline" (dark outline around the letters), "shadow" (soft drop shadow) or "plain". outlineWeight: 2-12.
+- font: the one closest to the reference's lettering, from: ${FONT_CHOICES.join(", ")}.
+- upper: true if the text is all caps. tracking: letter spacing, 0 to 0.12. size: 64 (small, quiet) to 110 (big, loud).
+- position: where the text sits — one of ${POSITIONS.join(", ")}.
+Return ONLY JSON: {"refLook":"","plate":"panel","corner":"square","border":0,"inner":false,"trim":"none","opacity":1,"plateColor":"#RRGGBB","borderColor":"#RRGGBB","textColor":"#RRGGBB","accent":"#RRGGBB","textTreatment":"plain","outlineWeight":5,"font":"","upper":true,"tracking":0.04,"size":84,"position":"lower-left"}`,{images:imgs,modelTier:"default",cache:false,timeout:285000})||{};
+  if(!out.plate&&!out.refLook) return [];
+  sty().refLook=String(out.refLook||"").trim();
+  return refOptionsFrom(pal,game||{},out);
+}
+/* Two designs from that read: the reference's shape in the game's own colours, and the reference as it is. */
+function refOptionsFrom(pal,game,r){
+  const hexOk=v=>/^#[0-9a-f]{6}$/i.test(v||""), num=(v,lo,hi,d)=>typeof v==="number"&&isFinite(v)?Math.min(hi,Math.max(lo,v)):d;
+  const g=styleOptionsFrom(pal,game||{}), gp=g[0].style, gt=g[1].style, ink=gt.ink, px=!!gt.pixel;
+  const plate=["none","panel","box","bar","outline","underline"].includes(r.plate)?r.plate:"panel", filled=plate==="panel"||plate==="box";
+  const treat=["outline","shadow","plain"].includes(r.textTreatment)?r.textTreatment:(filled||plate==="bar"?"plain":"outline"), ow=Math.round(num(r.outlineWeight,2,12,5));
+  const fx=treat==="outline"?{stroke:ow,drop:px?ow:0,shadow:!px}:treat==="shadow"?{stroke:0,drop:0,shadow:true}:{stroke:0,drop:0,shadow:false};
+  const panel={corner:CORNERS.includes(r.corner)?r.corner:"square",border:Math.round(num(r.border,0,3,0)),borderColor:"",inner:!!r.inner,trim:TRIMS.includes(r.trim)?r.trim:"none"};
+  const shape=Object.assign({plate,panel,position:POSITIONS.includes(r.position)?r.position:"lower-left",upper:r.upper!==false,tracking:num(r.tracking,-0.02,0.2,gt.tracking),size:num(r.size,56,130,gt.size),plateOpacity:num(r.opacity,0.4,1,plate==="bar"?0.85:1)},fx);
+  const best=bg=>contrast("#FFFFFF",bg)>=contrast(ink,bg)?"#FFFFFF":ink;
+  const gFill=filled?gp.plateColor:ink, gText=filled?gp.text:plate==="bar"?best(ink):gt.text;
+  const a=Object.assign({},gt,shape,{plateColor:gFill,text:gText});
+  const rFill=hexOk(r.plateColor)?r.plateColor.toUpperCase():gFill; let rText=hexOk(r.textColor)?r.textColor.toUpperCase():gText;
+  if((filled||plate==="bar")&&contrast(rText,rFill)<3) rText=best(rFill);
+  const refFont=FONT_CHOICES.includes(r.font);
+  const b=Object.assign({},gt,shape,{plateColor:rFill,text:rText,accent:hexOk(r.accent)?r.accent.toUpperCase():gt.accent,panel:Object.assign({},panel,{borderColor:hexOk(r.borderColor)?r.borderColor.toUpperCase():""})});
+  if(refFont) b.font=r.font;
+  const look=String(r.refLook||"").trim();
+  return [{name:"From your reference",why:"Your reference's layout and treatment, in this game's colours and lettering."+(look?" Reference: "+look:""),style:a,fromRef:true},
+    {name:"Your reference, as is",why:"As close to your reference as the settings go, in its own colours"+(refFont?" and a matching font":"")+".",style:b,fromRef:true}];
+}
+/* Re-read the references on their own and put their designs first, keeping the game's designs below. */
+async function useReferences(){
+  const st=sty(); if(refBusy||styleBusy||!refsOf().length) return;
+  if(!SAMPLE){ sayRef("Saved. The AI isn't connected here, so it can't read the reference yet.","err"); return; }
+  if(!st.options||!st.options.length) return suggestStyles();
+  refBusy=true; sayRef("Reading your reference…"); render();
+  try{ let pal=null; try{ pal=await gamePalette(); }catch(e){}
+    const ro=await readReference(pal,st.gameRead||{}); st.options=ro.concat(st.options.filter(o=>!o.fromRef));
+    refBusy=false; sayRef(ro.length?"Two designs from your reference are now first in the list.":"The AI couldn't read a style from that reference.",ro.length?"okc":"err");
+  }catch(e){ refBusy=false; sayRef("Couldn't read the reference: "+((e&&e.message)||"AI error"),"err"); }
+  save(); render();
+}
+function refPanel(){
+  const st=sty(), refs=refsOf(), full=refs.length>=REF_MAX;
+  const after=async(fn)=>{ if(refBusy) return; refBusy=true; sayRef("Getting the reference…"); render(); let ok=false;
+    try{ const out=await fn(); ok=true; refBusy=false; sayRef(typeof out==="object"&&out.bad?out.n+" added; "+out.bad+" file(s) couldn't be read.":""); if(typeof out==="object"&&!out.n) ok=false; }
+    catch(e){ refBusy=false; sayRef((e&&e.message)||"Couldn't add that.","err"); }
+    save(); render(); if(ok) useReferences(); };
+  const link=h("input",{type:"url",placeholder:"Link to a picture, YouTube video, Steam page or Drive file/folder",style:"flex:1;min-width:220px",disabled:full||refBusy,"aria-label":"Reference link"});
+  const addLink=()=>{ const v=link.value.trim(); if(v) after(()=>addRefLink(v)); };
+  link.addEventListener("keydown",e=>{ if(e.key==="Enter"){ e.preventDefault(); addLink(); } });
+  const pickFiles=()=>{ const inp=h("input",{type:"file",multiple:true,accept:"image/*,video/*,.mov,.mp4,.m4v,.webm",class:"hidden",onchange:e=>{ const fs=[...e.target.files]; inp.remove(); if(fs.length) after(()=>addRefFiles(fs)); }}); document.body.append(inp); inp.click(); };
+  return h("div",{style:"margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--fill)"},
+    h("div",{class:"row"},h("b",null,"Style reference"),h("span",{class:"note"},"Optional. Show on-screen text you like — a lower third, a title card, a still from another trailer — and the AI designs in that manner.")),
+    h("div",{class:"row",style:"margin-top:8px"},h("button",{class:"btn small",disabled:full||refBusy,onclick:pickFiles},"Upload pictures or a video"),link,h("button",{class:"btn small",disabled:full||refBusy,onclick:addLink},"Add link")),
+    refs.length?h("div",{style:"display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"},refs.map(r=>h("figure",{style:"margin:0;width:140px;position:relative"},
+      h("img",{src:r.dataUrl,alt:"Reference: "+r.name,title:r.name,style:"width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:6px;display:block"}),
+      h("button",{class:"btn small","aria-label":"Remove reference "+r.name,title:"Remove",style:"position:absolute;top:4px;right:4px;padding:0 7px;line-height:22px;background:rgba(0,0,0,.7);color:#fff",onclick:()=>{ st.refs=refs.filter(x=>x!==r); if(!st.refs.length){ st.options=(st.options||[]).filter(o=>!o.fromRef); st.refLook=""; sayRef(""); } save(); render(); }},"✕")))):null,
+    refs.length?h("div",{class:"row",style:"margin-top:8px"},h("button",{class:"btn small",disabled:refBusy||styleBusy,onclick:()=>useReferences()},refBusy?"Reading…":"Design from my reference"),st.refLook?h("span",{class:"note"},"The AI read it as: "+st.refLook):null):null,
+    h("p",{class:refNoteCls,id:"refMsg",style:"margin:6px 0 0"},refNote));
 }
 function studyPanel(){
   const sd=sty().study; if(!sd||!(sd.artStyle||sd.uiLook||sd.lettering)) return null;
@@ -2229,7 +2347,7 @@ function stepSupers(){
   const st=sty(); ensureFont(st).then(()=>refresh());
   const items=superItems();
   if(st.ink==null){ st.ink="#12101F"; st.stroke=st.stroke||0; st.drop=st.drop||0; }
-  if(!st.optionsTried&&!styleBusy&&!isPsd(st)&&st.mode!=="psd"&&SAMPLE&&GTOKEN&&(S.frames.length||hasBrief())) setTimeout(suggestStyles,60);
+  if(!st.optionsTried&&!styleBusy&&!isPsd(st)&&st.mode!=="psd"&&SAMPLE&&GTOKEN&&(S.frames.length||hasBrief()||refsOf().length)) setTimeout(suggestStyles,60);
   const set=(k,v)=>{ st[k]=v; save(); refresh(); };
   const fld=(label,el)=>h("label",{class:"f"},label,el);
   const color=(k)=>{ const i=h("input",{type:"color",value:st[k],style:"height:38px;padding:2px"}); i.addEventListener("input",e=>set(k,e.target.value.toUpperCase())); return i; };
@@ -2273,9 +2391,10 @@ function stepSupers(){
     h("div",{class:"row",style:"margin-bottom:12px"},h("div",{role:"tablist",style:"display:inline-flex;background:var(--fill);border-radius:10px;padding:3px;gap:2px"},
       [["design","Simple design"],["psd","PSD template"]].map(([m,lab])=>h("button",{role:"tab","aria-selected":(st.mode||"design")===m?"true":"false",class:"btn small",style:(st.mode||"design")===m?"background:var(--paper);box-shadow:0 1px 3px rgba(0,0,0,.12)":"background:transparent",onclick:()=>{ st.mode=m; save(); render(); }},lab)))),
     isPsd(st)||st.mode==="psd"?psdPanel(refresh):h("div",{class:"panel"},
-      h("div",{class:"row"},h("b",null,"Style"),h("span",{class:"note"},st.options&&st.options.length?(st.chosen?"Pick another any time — every card is rebuilt in it.":"Pick a design. Your cards are then built in it with their real text."):"Designs come from the game's look: its font, colours and UI."),h("span",{class:"spacer"}),h("button",{class:"btn primary small",disabled:styleBusy,onclick:()=>suggestStyles()},styleBusy?"Reading the game…":(st.options&&st.options.length?"Suggest again":"Suggest styles from the game")),h("button",{class:"btn small",onclick:pickGameArt,title:"Drag a box around one of the game's own panels on a still"},"Pick the plate from a still"),h("button",{class:"btn small",onclick:()=>{ const cf=st.customFont; S.style=freshStyle(); if(cf){ S.style.customFont=cf; S.style.font=cf.name; } save(); render(); }},"Reset")),
+      h("div",{class:"row"},h("b",null,"Style"),h("span",{class:"note"},st.options&&st.options.length?(st.chosen?"Pick another any time — every card is rebuilt in it.":"Pick a design. Your cards are then built in it with their real text."):"Designs come from the game's look: its font, colours and UI."),h("span",{class:"spacer"}),h("button",{class:"btn primary small",disabled:styleBusy,onclick:()=>suggestStyles()},styleBusy?"Reading the game…":(st.options&&st.options.length?"Suggest again":"Suggest styles from the game")),h("button",{class:"btn small",onclick:pickGameArt,title:"Drag a box around a panel on one of the game's stills or on your reference"},"Pick the plate from a still"),h("button",{class:"btn small",onclick:()=>{ const cf=st.customFont, rf=st.refs; S.style=freshStyle(); if(cf){ S.style.customFont=cf; S.style.font=cf.name; } if(rf&&rf.length) S.style.refs=rf; save(); render(); }},"Reset")),
       h("p",{class:styleNoteCls,id:"styleMsg",style:"margin:6px 0 0"},styleNote),
       st.optionsFrom?h("p",{class:"note",style:"margin:4px 0 0"},"Based on: "+st.optionsFrom):null,
+      refPanel(),
       studyPanel(),
       styleOptionTiles("Lower third text"),
       msg,
@@ -2770,7 +2889,7 @@ async function buildBriefPayload(withAudio){
   const p=S.project, sh=shr(), st=sty();
   const tracks=(S.tracks||[]).filter(t=>(t.url||t.name)&&!/⚠/.test(t.notes||"")&&t.source!=="Developer suggestion");
   const out={game:p.game||"Untitled",message:sh.message,uploadLink:sh.uploadLink,deadline:sh.deadline,contact:sh.contact,
-    summary:sh.summary,captureList:sh.captureList||[],style:st,cuts:[],music:{tracks:[]}};
+    summary:sh.summary,captureList:sh.captureList||[],style:Object.assign({},st,{refs:undefined,refLook:undefined,gameRead:undefined}),cuts:[],music:{tracks:[]}};
   for(const t of tracks){ let audio=t.previewUrl||null; if(!audio&&withAudio){ try{ audio=await makeAudioPreview(t); }catch(e){ audio=null; } } out.music.tracks.push({source:t.source,name:t.name,url:t.url,mood:t.mood,energy:t.energy,fitsCut:t.fitsCut||"",audio}); }
   for(const c of cuts()){
     const list=shotsOf(c), shots=[]; let prev=null, n=0;
