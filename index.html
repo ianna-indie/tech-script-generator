@@ -1439,21 +1439,44 @@ async function previewTrack(t,box){
 async function envatoSearch(q){ const t=await token(); const r=await fetch("/api/envato?q="+encodeURIComponent(q),{headers:{Authorization:"Bearer "+t}}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||("Envato search failed ("+r.status+")")); return j.items||[]; }
 async function envatoBytes(url){ const t=await token(); const r=await fetch("/api/envato?preview="+encodeURIComponent(url),{headers:{Authorization:"Bearer "+t}}); if(!r.ok) throw new Error("preview "+r.status); return r.arrayBuffer(); }
 const musicCtx=()=>"PROJECT\n"+projectText()+"\n\nTRAILERS\n"+cuts().map(c=>cutLabel(c)+" "+(S.project.durations[c]||"")+" · "+shotsOf(c).length+" shots").join("\n")+(S.music.length?"\n\nMUSIC DIRECTION\n"+S.music.map(m=>(m.option||"")+": "+[m.direction,m.mood,m.energy].filter(Boolean).join(" / ")).join("\n"):"");
+/* What to type into Envato: searches worked out from the brief, the music direction and how the game looks and feels. */
+let envatoSugBusy=false;
+async function suggestEnvatoSearches(say){
+  const ctx=musicCtx(), sd=(S.style&&S.style.study)||{}, look=[sd.artStyle,sd.era,sd.mood].filter(Boolean).join(" · ");
+  const fr=((sd.frames||[]).map(x=>frameById(x.id)).filter(f=>f&&f.dataUrl)).concat(S.frames.filter(f=>f.dataUrl)).filter((f,k,a)=>a.indexOf(f)===k).slice(0,3);
+  const imgs=[]; for(const f of fr){ try{ imgs.push(await (await fetch(f.dataUrl)).blob()); }catch(e){} }
+  if(say) say("Working out what to search for on Envato…");
+  let out={}; try{ out=await SAMPLE.json(`Answer with valid JSON only.
+You are a trailer editor choosing stock music on Envato for a game trailer. Work out what to type into Envato's music search so the right kind of track comes up.
+${ctx}
+${look?"\nHOW THE GAME LOOKS: "+look:""}${imgs.length?"\nThe attached image(s) are frames of the game. Use them for its feel: setting, era, pace, light or dark, cute or serious.":""}
+
+First decide what the music must feel like, from the brief's tone, what the trailer shows, the music direction (if given, it comes first) and the game's world. Then give 5 searches, best first, each a different way in:
+1. the closest fit to the direction; 2. the game's own genre, setting or era (e.g. medieval tavern, synthwave, chiptune, western); 3. led by an instrument or sound that suits it; 4. one that builds to a big finish, for the trailer's shape; 5. a safer, more general fallback.
+Rules for the search words: 2-4 plain words that track makers actually tag music with — genre, mood, instrument, era or use (e.g. "medieval tavern folk", "dark hybrid trailer", "playful quirky pizzicato", "retro synthwave drive"). No game names, no story words, no adjectives nobody tags a track with. Don't end every search with "trailer".
+For each: terms; why = one short plain sentence tying it to something in the brief or the game; tempo = a rough bpm range that suits the trailer's pace (e.g. "90-110 bpm").
+Also: feel = one sentence on what the music should feel like and how it should move through the trailer; listenFor = 2-3 short things to check when auditioning (e.g. "a clear build after 0:30", "no vocals", "a hard ending"); avoid = 1-2 kinds of track that would be wrong for this game.
+Return ONLY JSON: {"feel":"","searches":[{"terms":"","why":"","tempo":""}],"listenFor":[""],"avoid":[""]}`,{images:imgs.length?imgs:undefined,modelTier:"default",cache:false,timeout:180000})||{}; }catch(e){ out={err:(e&&e.message)||"AI error"}; }
+  const clean=v=>String(v||"").trim(), list=v=>(Array.isArray(v)?v:[]).map(clean).filter(Boolean).slice(0,3);
+  let searches=(Array.isArray(out.searches)?out.searches:[]).map(x=>({terms:clean(x&&x.terms).toLowerCase().replace(/[^a-z0-9 ]+/g," ").replace(/\s+/g," ").trim().split(" ").slice(0,5).join(" "),why:clean(x&&x.why),tempo:clean(x&&x.tempo)})).filter(x=>x.terms).filter((x,k,a)=>a.findIndex(y=>y.terms===x.terms)===k).slice(0,5);
+  let fromWords=false;
+  if(!searches.length){ fromWords=true;   // the AI gave nothing: build searches from the music direction's own words
+    const words=t=>String(t||"").toLowerCase().replace(/[^a-z ]+/g," ").split(/\s+/).filter(w=>w.length>3&&!["with","that","this","from","then","into","over","under","feel","feels","music","track","trailer"].includes(w)).slice(0,2).join(" ");
+    const terms=[...new Set(S.music.map(m=>words(m.mood)||words(m.direction)).filter(Boolean).map(w=>w+" trailer"))].slice(0,3); ["cinematic trailer","epic build","upbeat game"].forEach(d=>{ if(terms.length<3&&!terms.includes(d)) terms.push(d); });
+    searches=terms.map(t=>({terms:t,why:"",tempo:""})); }
+  S.project.envatoSearch={feel:clean(out.feel),searches,listenFor:list(out.listenFor),avoid:list(out.avoid),fromWords,err:fromWords?(out.err||"The AI gave no searches"):""};
+  S.project.envatoTerms=searches.map(x=>x.terms); save();
+  return S.project.envatoSearch;
+}
 async function findEnvato(say){
   const ctx=musicCtx();
-  say("Working out what to search for on Envato…");
-  let kw={}; try{ kw=await SAMPLE.json("Answer with valid JSON only.\n"+ctx+'\n\nGive 3 different Envato Elements music searches that match the music direction and the brief\'s tone. Each is 2-3 plain words: a genre or instrument plus a mood (e.g. "dark industrial trailer", "playful chiptune", "epic orchestral build"). No game names. Return ONLY JSON: {"envato":[{"terms":""}]}',{modelTier:"quick",cache:false})||{}; }catch(e){ kw={}; }
-  // If the AI gave no searches, build them from the music direction's own words.
-  let terms=(Array.isArray(kw.envato)?kw.envato:[]).map(e=>String((e&&e.terms)||"").trim()).filter(Boolean).slice(0,3);
-  if(!terms.length){ const words=t=>String(t||"").toLowerCase().replace(/[^a-z ]+/g," ").split(/\s+/).filter(w=>w.length>3&&!["with","that","this","from","then","into","over","under","feel","feels","music","track","trailer"].includes(w)).slice(0,2).join(" ");
-    terms=[...new Set(S.music.map(m=>words(m.mood)||words(m.direction)).filter(Boolean).map(w=>w+" trailer"))].slice(0,3); ["cinematic trailer","epic build","upbeat game"].forEach(d=>{ if(terms.length<3&&!terms.includes(d)) terms.push(d); }); }
-  S.project.envatoTerms=terms.slice();
+  const sug=S.project.envatoSearch&&S.project.envatoSearch.searches&&S.project.envatoSearch.searches.length&&!S.project.envatoSearch.fromWords?S.project.envatoSearch:await suggestEnvatoSearches(say);
+  const terms=sug.searches.map(x=>x.terms).slice(0,3);
   const cands=[], seen=new Set(); let lastErr=null;
   for(const q of terms){ say('Searching Envato for "'+q+'"…');
     try{ (await envatoSearch(q)).slice(0,14).forEach(it=>{ if(!seen.has(it.url)){ seen.add(it.url); cands.push(Object.assign({q},it)); } }); }catch(err){ lastErr=err; } }
   if(!cands.length){   // the search couldn't be read: leave the searches as buttons, so a track can be picked and its link pasted
     S.tracks=(S.tracks||[]).filter(t=>t.locked||t.source!=="Envato Elements");
-    terms.forEach(q=>S.tracks.push({id:uid(),source:"Envato Elements",name:"",url:"",search:q,searchUrl:envatoUrl(q),mood:"",energy:"",notes:"Open the search, pick a track, and paste its link here."}));
     save(); const er=new Error(((lastErr&&lastErr.message)||"Envato returned no tracks").replace(/\.?$/,".")); er.links=terms.length; throw er; }
   return rankEnvato(cands,say);
 }
@@ -1506,12 +1529,27 @@ function envatoGrabPanel(){
   box.addEventListener("paste",e=>{ e.preventDefault(); pasteEnvato((e.clipboardData||window.clipboardData).getData("text")); });
   const fromClip=async()=>{ try{ pasteEnvato(await navigator.clipboard.readText()); }catch(e){ box.focus(); const el=$("#trackMsg"); if(el) el.textContent="The browser didn't allow reading the clipboard. Click the box next to the button and press Cmd+V."; } };
   const mark=h("a",{href:ENVATO_GRAB,class:"btn small",draggable:"true",title:"Drag me to your bookmarks bar",style:"cursor:grab",onclick:e=>{ e.preventDefault(); alert("Drag this button to your bookmarks bar (View > Always Show Bookmarks Bar). Then click it there while you're on an Envato search page."); }},"Grab Envato tracks");
-  const terms=[...new Set((Array.isArray(S.project.envatoTerms)?S.project.envatoTerms:[]).concat((S.tracks||[]).filter(t=>t.source==="Envato Elements"&&t.search).map(t=>t.search)))].slice(0,3);
+  const sug=S.project.envatoSearch||null, list=sug&&sug.searches&&sug.searches.length?sug.searches:[...new Set((Array.isArray(S.project.envatoTerms)?S.project.envatoTerms:[]).concat((S.tracks||[]).filter(t=>t.source==="Envato Elements"&&t.search).map(t=>t.search)))].slice(0,5).map(t=>({terms:t,why:"",tempo:""}));
+  const suggest=async()=>{ if(envatoSugBusy||!SAMPLE) return; envatoSugBusy=true; render(); const say=t=>{ trackMsg=t; const el=$("#trackMsg"); if(el) el.textContent=t; };
+    const r=await suggestEnvatoSearches(say); envatoSugBusy=false; trackMsg=r.fromWords?"The AI couldn't suggest searches ("+r.err+"), so these come from the music direction's own words. Try again in a minute.":r.searches.length+" Envato searches suggested from the brief and the game's feel."; render(); };
+  const own=h("input",{type:"text",placeholder:"Or type your own search",style:"width:220px;max-width:100%","aria-label":"Your own Envato search"}), openOwn=()=>{ const v=own.value.trim(); if(v) window.open(envatoUrl(v),"_blank","noopener"); };
+  own.addEventListener("keydown",e=>{ if(e.key==="Enter"){ e.preventDefault(); openOwn(); } });
+  const searchBox=h("div",{style:"margin-top:8px;padding:10px 12px;border-radius:8px;background:var(--paper)"},
+    h("div",{class:"row"},h("b",null,"What to search"),h("span",{class:"spacer"}),h("button",{class:"btn small",disabled:!SAMPLE||envatoSugBusy||musicBusy,onclick:suggest},envatoSugBusy?"Thinking…":(list.length?"Suggest again":"Suggest what to search"))),
+    sug&&sug.feel?h("p",{style:"margin:6px 0 0;font-size:14px"},h("b",null,"The feel: "),sug.feel):null,
+    list.length?h("div",{style:"margin-top:6px"},list.map((x,k)=>h("div",{style:"display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;margin:6px 0"},
+      h("a",{class:"btn small",href:envatoUrl(x.terms),target:"_blank",rel:"noopener",title:"Open this search on Envato"},x.terms),
+      k===0&&sug&&!sug.fromWords?h("span",{class:"chip",style:"background:var(--lav);color:var(--indigo)"},"Start here"):null,
+      x.tempo?h("span",{class:"chip",style:"background:var(--fill);color:inherit"},x.tempo):null,
+      x.why?h("span",{class:"note",style:"flex:1;min-width:180px"},x.why):null))):h("p",{class:"note",style:"margin:6px 0 0"},"Click Suggest what to search and the AI works out searches from the brief, the music direction and the game's look."),
+    sug&&sug.listenFor&&sug.listenFor.length?h("p",{class:"note",style:"margin:6px 0 0"},h("b",null,"Listen for: "),sug.listenFor.join(" · ")):null,
+    sug&&sug.avoid&&sug.avoid.length?h("p",{class:"note",style:"margin:4px 0 0"},h("b",null,"Avoid: "),sug.avoid.join(" · ")):null,
+    h("div",{class:"row",style:"margin-top:8px"},own,h("button",{class:"btn small",onclick:openOwn},"Open on Envato")));
   return h("div",{style:"margin:10px 0;padding:10px 12px;border-radius:10px;background:var(--fill)"},
     h("div",{class:"row"},h("b",null,"Envato tracks"),h("span",{class:"note"},"Envato doesn't let this site search it, so your browser does it in three clicks.")),
     h("ol",{style:"margin:8px 0 0;padding-left:20px;font-size:14px;line-height:1.9"},
       h("li",null,"Once only: drag this to your bookmarks bar ",mark),
-      h("li",null,terms.length?"Open an Envato search: ":"Open an Envato music search (click Find music first to get searches matched to the direction, or search Envato yourself)",...terms.map(q=>h("a",{class:"btn small",style:"margin-right:6px",href:envatoUrl(q),target:"_blank",rel:"noopener"},q)),terms.length?"then click the bookmark on that page.":", then click the bookmark on that page."),
+      h("li",null,"Open one of the searches below, then click the bookmark on that Envato page.",searchBox),
       h("li",null,"Come back here: ",h("button",{class:"btn primary small",style:"margin-right:8px",disabled:musicBusy,onclick:fromClip},"Paste from Envato"),box)),
     h("p",{class:"note",style:"margin:6px 0 0"},"The tool listens to the tracks, picks the 3 that fit the direction best, and adds them with their links and play buttons."));
 }
@@ -1524,7 +1562,7 @@ async function autoMusic(){
     const n=(S.tracks||[]).filter(t=>t.source==="Drive library").length; out.push(n?"Game folder: picked "+n+", best first.":"Game folder: "+(L.msg||"no usable music.")); }
   else out.push(gf()?"Game folder: no music in it.":"No game folder linked — add one on the Footage step to use the game's own music.");
   try{ const n=await findEnvato(say); out.push("Envato: "+n+" track(s) added with their links"+(say.unjudged?" (the first results — the AI didn't answer in time to rank them).":", matched to the direction.")); }
-  catch(e){ out.push("Envato couldn't be searched automatically: "+((e&&e.message)||"search failed.")+(e&&e.links?" "+e.links+" search(es) are ready in the Envato tracks box — open one, click your Grab Envato tracks bookmark, then Paste from Envato.":" Use Add Envato track to paste a link instead.")); }
+  catch(e){ out.push("Envato couldn't be searched automatically: "+((e&&e.message)||"search failed.")+(e&&e.links?" The searches are ready in the Envato tracks box — open one, click your Grab Envato tracks bookmark, then Paste from Envato.":" Use Add Envato track to paste a link instead.")); }
   musicBusy=false; trackMsg=out.join(" "); save(); render();
 }
 const goodTracks=()=>S.tracks.filter(t=>t.url).length;
