@@ -1938,12 +1938,18 @@ function styleOptionsFrom(pal,ai){
     mk("Colour block","A solid block of the game's brightest colour.",{plate:"panel",panel:Object.assign({},panel,{border:0,inner:false,trim:"none"}),plateColor:vivid,plateOpacity:1,text:contrast("#FFFFFF",vivid)>=contrast(ink,vivid)?"#FFFFFF":ink,position:"lower-left"})
   ];
 }
-function applyStyleOption(o){
+/* Long lines are scaled down a little so a lower third stays on one line where it can. Hand-moved cards are left alone. */
+function fitCards(){ let n=0; superItems().forEach(it=>{ const s=it.s; n++; if(s.superArt) return; if(s.superAdj&&s.superAdj.auto) s.superAdj=null; if(typeKey(s)||isMoved(cardAdj(s))) return;
+  const st=cardStyle(s); if(layoutSuper(it.text,st,1920,1080).lines.length<2) return;
+  for(const sc of [0.9,0.8,0.72]){ if(layoutSuper(it.text,Object.assign({},st,{_sc:sc}),1920,1080).lines.length===1){ s.superAdj={dx:0,dy:0,scale:sc,auto:true}; break; } } }); return n; }
+async function applyStyleOption(o){
   const st=sty(), gameFont=st.customFont&&st.customFont.fromGame?st.customFont.name:"";
   Object.assign(st,o.style); if(gameFont||(st.customFont&&!o.style.font)) st.font=(st.customFont||{}).name||st.font;
   st.mode="design"; st.chosen=o.name;
   const keep=o.style.plate==="panel"?"panel":"none";   // title and end cards follow the chosen style, centred and larger
   st.types={title:{position:"center",size:Math.round(o.style.size*1.5),plate:keep},end:{position:"center",size:Math.round(o.style.size*1.3),plate:keep}};
+  try{ await ensureFont(st); }catch(e){}
+  const n=fitCards(); styleNote=n?"“"+o.name+"” applied to "+n+" card(s), each fitted to its own text.":"“"+o.name+"” chosen. Add on-screen text to shots and the cards are built in it."; styleNoteCls="okc";
   save(); render();
 }
 let styleBusy=false, styleNote="", styleNoteCls="note";
@@ -1959,14 +1965,12 @@ async function suggestStyles(){
     ai=await SAMPLE.json(`Answer with valid JSON only.
 You are a motion designer preparing the on-screen text graphics (lower thirds, title cards, end card) for a game trailer. They must look like they belong to THIS game.
 
-PROJECT
 Game: ${S.project.game||"(not given)"}
-BRIEF:
-${String(S.project.brief||"").slice(0,6000)}
 ${pal?`
 The attached sheet shows frames from the game. Look at the art style, and at the shapes, colours and lettering of its HUD, menus and signs.
 COLOURS MEASURED FROM THOSE FRAMES — most common: ${pal.main.join(", ")}${pal.vivid.length?"; most vivid: "+pal.vivid.join(", "):""}.`:`
-No game frames are available — work from how the brief describes the art, setting and tone.`}
+No game frames are available yet. All you have is this opening of the brief — use only what it says about the art, setting and tone:
+${String(S.project.brief||"").slice(0,700)}`}
 
 Work it out the way a designer would: study the game's own interface first, then build the text graphics from it.
 - artStyle: 3-6 words. pixelArt: true only if the game is pixel art.
@@ -1981,7 +1985,7 @@ Return ONLY JSON: {"artStyle":"","pixelArt":false,"uiLook":"","uiPanel":{"corner
   }catch(e){ ai={}; aiErr=(e&&e.message)||"AI error"; } }
   const opts=styleOptionsFrom(pal,ai||{}), rec=opts.find(o=>o.name.toLowerCase()===String((ai&&ai.recommended)||"").toLowerCase());
   if(rec){ rec.recommended=true; if(ai.why) rec.why=ai.why; opts.splice(opts.indexOf(rec),1); opts.unshift(rec); }
-  st.options=opts; st.optionsFrom=[ai&&ai.artStyle,pal?"colours measured from "+pal.frames.length+" game frame(s)":"no game frames yet — add stills for the game's real colours"].filter(Boolean).join(" · ");
+  st.options=opts; st.optionsFrom=[ai&&ai.artStyle,pal?"colours measured from "+pal.frames.length+" game frame(s)":"no game frames yet — link the game folder or add stills for the game's real colours"].filter(Boolean).join(" · ");
   styleBusy=false; say(aiErr?"The AI couldn't read the art ("+aiErr+") — these come from the game's measured colours only.":"",aiErr?"err":"note"); save(); render();
 }
 /* Preview tiles: each option drawn over a game still with a real line of the trailer's text. */
@@ -2005,39 +2009,43 @@ async function suggestCopy(){
   if(copyBusy) return;
   const say=(t,cls)=>{ copyNote=t; copyNoteCls=cls||"note"; const el=$("#copyMsg"); if(el){ el.textContent=t; el.className=copyNoteCls; } };
   if(!S.shots.length){ say("Plan the shots first — the text is written to fit them.","err"); return; }
-  copyBusy=true; const t0=Date.now(), tick=setInterval(()=>say("Writing on-screen text… "+Math.round((Date.now()-t0)/1000)+"s (usually under two minutes)"),1000);
+  copyBusy=true; let stage=""; const t0=Date.now(), tick=setInterval(()=>say("Writing on-screen text"+stage+"… "+Math.round((Date.now()-t0)/1000)+"s"),1000);
   say("Writing on-screen text…"); render();
   try{
     const cap=Number(S.project.supersCap)||5, look=sty().optionsFrom||"", TYPES=["Lower Thirds","Title Card","End-card"];
-    const shots=cuts().map(c=>cutLabel(c)+":\n"+shotsOf(c).map(s=>shotKey(s)+": "+(s.desc||"(no description)")+(hasSuper(s)?" | on screen now: ["+s.superType+'] "'+s.superText+'"':"")).join("\n")).join("\n\n");
-    const ask=extra=>SAMPLE.json(`Answer with valid JSON only.
+    const p=S.project, briefShort=String(p.brief||"").length>2500?String(p.brief).slice(0,2500)+"\n[brief cut short here]":String(p.brief||"(no brief text)");
+    const ask=(c,extra)=>{ const shots=shotsOf(c).map(s=>shotKey(s)+": "+String(s.desc||"(no description)").slice(0,140)+(hasSuper(s)?" | on screen now: ["+s.superType+'] "'+s.superText+'"':"")).join("\n"); return SAMPLE.json(`Answer with valid JSON only. Be brief: no explanations.
 You write the on-screen text for a game trailer: lower thirds over gameplay, title cards (full-screen statements) and the end card.
 Your job is to offer NEW options that sound like this game — its world, its humour, its vocabulary, the way its own menus, signs and characters talk. Someone who knows the game should recognise it from the words alone.
 Rules:
 - For EVERY shot that has on-screen text now, give 3 alternatives. Each must be worded differently from the current line and from each other — never repeat or lightly reword what is there.
-- Also suggest text for up to 2 shots per trailer that have none, where a line would help sell what the brief asks for (keep each trailer at ${cap} lower thirds or fewer).
+- Also suggest text for up to 2 shots that have none, where a line would help sell what the brief asks for (keep the trailer at ${cap} lower thirds or fewer).
 - 2-6 words each. Use the game's own terms, names and tone from the brief. No generic trailer lines ("An epic adventure awaits", "Experience the journey").
 - Each line still lands the same selling point as the shot it sits on.
 - Dates, platforms, prices, player counts and calls to action: keep them exactly as the brief or the current line gives them. Never invent one — if the end card needs one that isn't given, use a placeholder in [SQUARE BRACKETS].
 - type is one of: ${TYPES.join(", ")}. Only use shot keys from the list.${extra||""}
 
-PROJECT
-${projectText().replace(/ON-SCREEN TEXT — [\s\S]*?(?=\nRequired messaging:)/,"On-screen text: write new options, from the brief.")}
-${look?"\nTHE GAME'S LOOK: "+look+"\n":""}
-SHOTS
+GAME: ${p.game||"(not given)"}${look?"\nTHE GAME'S LOOK: "+look:""}
+Required messaging: ${p.messaging||"(none given)"}
+BRIEF:
+${briefShort}
+
+SHOTS — ${cutLabel(c)} trailer
 ${shots}
 
-Return ONLY JSON: {"cards":[{"key":"RDA-03","type":"Lower Thirds","options":[{"text":"","why":"under 10 words: what in the game this echoes"}]}]}`,{modelTier:"default",cache:false,timeout:180000});
+Return ONLY JSON: {"cards":[{"key":"${cutLabel(c)}-03","type":"Lower Thirds","options":[{"text":""},{"text":""},{"text":""}]}]}`,{modelTier:"quick",cache:false,timeout:285000}); };
     const byKey={}; S.shots.forEach(s=>byKey[shotKey(s).toLowerCase()]=s);
     const read=out=>{ const seen=new Set(); return ((out&&out.cards)||[]).map(c=>{ const s=byKey[String(c.key||"").toLowerCase()]; if(!s||s.superArt||seen.has(s)) return null; seen.add(s);
       const cur=normTxt(s.superText), got=new Set(), list=(Array.isArray(c.options)?c.options:c.text?[{text:c.text,why:c.why}]:[]).map(o=>({text:String((o&&o.text)||"").trim(),why:String((o&&o.why)||"")})).filter(o=>{ const k=normTxt(o.text); if(!k||k===cur||got.has(k)) return false; got.add(k); return true; }).slice(0,3);
       return list.length?{s,type:TYPES.includes(c.type)?c.type:(hasSuper(s)?s.superType:"Lower Thirds"),list}:null; }).filter(Boolean); };
-    let rows=read(await ask());
-    if(!rows.length){ say("The AI repeated the current lines — asking again for new ones…"); rows=read(await ask("\n- IMPORTANT: your last answer repeated the current lines. Every option must be new wording.")); }
+    let rows=[], lastErr=null; const list=cuts().filter(c=>shotsOf(c).length);
+    for(const c of list){ stage=list.length>1?" ("+cutLabel(c)+", "+(list.indexOf(c)+1)+" of "+list.length+")":"";
+      try{ let got=read(await ask(c)); if(!got.length) got=read(await ask(c,"\n- IMPORTANT: your last answer repeated the current lines. Every option must be new wording.")); rows=rows.concat(got); }
+      catch(e){ lastErr=e; } }
     clearInterval(tick); copyBusy=false;
-    if(!rows.length){ say("The AI didn't come back with new lines this time. Try again.","err"); render(); return; }
+    if(!rows.length){ say(lastErr?"Couldn't write the text: "+((lastErr&&lastErr.message)||"unknown error"):"The AI didn't come back with new lines this time. Try again.","err"); render(); return; }
     rows.sort((a,b)=>S.shots.indexOf(a.s)-S.shots.indexOf(b.s));
-    say(rows.length+" card(s) with new options.");
+    say(rows.length+" card(s) with new options."+(lastErr?" One trailer didn't answer in time — run it again for the rest.":""));
     const pick=rows.map(()=>-1);
     const radio=(i,v,label,sub)=>{ const r=h("input",{type:"radio",name:"copyopt"+i,checked:v===-1}); r.addEventListener("change",()=>{ pick[i]=v; }); return h("label",{class:"row",style:"align-items:flex-start;gap:8px;flex-wrap:nowrap;cursor:pointer;margin:3px 0"},r,h("span",null,label,sub?h("span",{class:"note"}," — "+sub):null)); };
     openDialog("On-screen text options",[
@@ -2070,13 +2078,13 @@ function stepSupers(){
       paint(); box.append(holder);
       if(it.s){ box.style.cursor="grab"; box.style.touchAction="none"; box.title="Drag to move this card";
         box.addEventListener("pointerdown",e=>{ if(e.button!==0) return; box.setPointerCapture(e.pointerId); box.style.cursor="grabbing"; const k=1920/box.clientWidth, sx=e.clientX, sy=e.clientY, a0=Object.assign({dx:0,dy:0,scale:1},it.s.superAdj);
-          const mv=ev=>{ it.s.superAdj=Object.assign({},a0,{dx:Math.round(a0.dx+(ev.clientX-sx)*k),dy:Math.round(a0.dy+(ev.clientY-sy)*k)}); paint(); };
+          const mv=ev=>{ it.s.superAdj=Object.assign({},a0,{dx:Math.round(a0.dx+(ev.clientX-sx)*k),dy:Math.round(a0.dy+(ev.clientY-sy)*k),auto:false}); paint(); };
           const upf=()=>{ box.removeEventListener("pointermove",mv); box.style.cursor="grab"; save(); refresh(); };
           box.addEventListener("pointermove",mv); box.addEventListener("pointerup",upf,{once:true}); box.addEventListener("pointercancel",upf,{once:true}); });
-        box.addEventListener("wheel",e=>{ if(!e.altKey) return; e.preventDefault(); const a=Object.assign({dx:0,dy:0,scale:1},it.s.superAdj); a.scale=Math.min(3,Math.max(0.3,+(a.scale*(e.deltaY<0?1.05:0.95)).toFixed(3))); it.s.superAdj=a; paint(); clearTimeout(box._t); box._t=setTimeout(()=>{ save(); },300); },{passive:false}); }
+        box.addEventListener("wheel",e=>{ if(!e.altKey) return; e.preventDefault(); const a=Object.assign({dx:0,dy:0,scale:1},it.s.superAdj); a.scale=Math.min(3,Math.max(0.3,+(a.scale*(e.deltaY<0?1.05:0.95)).toFixed(3))); a.auto=false; it.s.superAdj=a; paint(); clearTimeout(box._t); box._t=setTimeout(()=>{ save(); },300); },{passive:false}); }
       const retype=it.s?(()=>{ const i=h("input",{type:"text",value:it.s.superText||"",placeholder:"Type the on-screen text","aria-label":"On-screen text for "+it.key}); i.addEventListener("input",e=>{ it.s.superText=e.target.value; save(); paint(); }); return i; })():null;
       const sizeIn=it.s?(()=>{ const a=cardAdj(it.s); const r=h("input",{type:"range",min:0.3,max:2.5,step:0.01,value:a.scale||1,style:"flex:1;min-width:80px","aria-label":"Size of "+it.key});
-        r.addEventListener("input",e=>{ it.s.superAdj=Object.assign({dx:0,dy:0,scale:1},it.s.superAdj,{scale:Number(e.target.value)}); paint(); pct.textContent=Math.round(Number(e.target.value)*100)+"%"; });
+        r.addEventListener("input",e=>{ it.s.superAdj=Object.assign({dx:0,dy:0,scale:1},it.s.superAdj,{scale:Number(e.target.value),auto:false}); paint(); pct.textContent=Math.round(Number(e.target.value)*100)+"%"; });
         r.addEventListener("change",()=>save()); const pct=h("span",{class:"note",style:"min-width:38px"},Math.round((a.scale||1)*100)+"%");
         return h("div",{class:"row",style:"margin-top:6px;gap:8px;flex-wrap:nowrap"},h("span",{class:"note"},"Size"),r,pct,isMoved(a)?h("button",{class:"btn ghost small",onclick:()=>{ it.s.superAdj=null; save(); refresh(); }},"Reset card"):null); })():null;
       const tools=it.s?h("div",{class:"row",style:"margin-top:6px;gap:6px"},
@@ -2096,10 +2104,10 @@ function stepSupers(){
     h("div",{class:"row",style:"margin-bottom:12px"},h("div",{role:"tablist",style:"display:inline-flex;background:var(--fill);border-radius:10px;padding:3px;gap:2px"},
       [["design","Simple design"],["psd","PSD template"]].map(([m,lab])=>h("button",{role:"tab","aria-selected":(st.mode||"design")===m?"true":"false",class:"btn small",style:(st.mode||"design")===m?"background:var(--paper);box-shadow:0 1px 3px rgba(0,0,0,.12)":"background:transparent",onclick:()=>{ st.mode=m; save(); render(); }},lab)))),
     isPsd(st)||st.mode==="psd"?psdPanel(refresh):h("div",{class:"panel"},
-      h("div",{class:"row"},h("b",null,"Style"),h("span",{class:"note"},st.options&&st.options.length?"Pick one — it's applied to every card.":"Styles are built from the game's font, colours and UI."),h("span",{class:"spacer"}),h("button",{class:"btn primary small",disabled:styleBusy,onclick:()=>suggestStyles()},styleBusy?"Reading the game…":(st.options&&st.options.length?"Suggest again":"Suggest styles from the game")),h("button",{class:"btn small",onclick:()=>{ const cf=st.customFont; S.style=freshStyle(); if(cf){ S.style.customFont=cf; S.style.font=cf.name; } save(); render(); }},"Reset")),
+      h("div",{class:"row"},h("b",null,"Style"),h("span",{class:"note"},st.options&&st.options.length?(st.chosen?"Pick another any time — every card is rebuilt in it.":"Pick a design. Your cards are then built in it with their real text."):"Designs come from the game's look: its font, colours and UI."),h("span",{class:"spacer"}),h("button",{class:"btn primary small",disabled:styleBusy,onclick:()=>suggestStyles()},styleBusy?"Reading the game…":(st.options&&st.options.length?"Suggest again":"Suggest styles from the game")),h("button",{class:"btn small",onclick:()=>{ const cf=st.customFont; S.style=freshStyle(); if(cf){ S.style.customFont=cf; S.style.font=cf.name; } save(); render(); }},"Reset")),
       h("p",{class:styleNoteCls,id:"styleMsg",style:"margin:6px 0 0"},styleNote),
       st.optionsFrom?h("p",{class:"note",style:"margin:4px 0 0"},"Based on: "+st.optionsFrom):null,
-      styleOptionTiles(items.length?items[0].s.superText:superTextDemo()),
+      styleOptionTiles("Lower third text"),
       msg,
       h("details",{class:"more",style:"margin-top:12px"},h("summary",null,"Fine-tune the chosen style"),
       h("div",{class:"grid2",style:"margin-top:10px;grid-template-columns:repeat(auto-fill,minmax(180px,1fr))"},
