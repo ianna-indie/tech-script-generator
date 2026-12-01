@@ -2000,42 +2000,51 @@ function styleOptionTiles(sample){
 }
 /* On-screen text written by the AI for every card slot; the editor picks which lines to take. */
 let copyBusy=false, copyNote="", copyNoteCls="note";
+/* On-screen text in the game's own voice: the AI always offers alternatives per card; the editor picks, or keeps what's there. */
 async function suggestCopy(){
   if(copyBusy) return;
   const say=(t,cls)=>{ copyNote=t; copyNoteCls=cls||"note"; const el=$("#copyMsg"); if(el){ el.textContent=t; el.className=copyNoteCls; } };
-  const msg={set textContent(v){ say(v,this.className); },className:"note"};
   if(!S.shots.length){ say("Plan the shots first — the text is written to fit them.","err"); return; }
-  copyBusy=true; const btn={}, t0=Date.now(), tick=setInterval(()=>say("Writing on-screen text… "+Math.round((Date.now()-t0)/1000)+"s (usually under two minutes)"),1000);
+  copyBusy=true; const t0=Date.now(), tick=setInterval(()=>say("Writing on-screen text… "+Math.round((Date.now()-t0)/1000)+"s (usually under two minutes)"),1000);
   say("Writing on-screen text…"); render();
   try{
-    const cap=Number(S.project.supersCap)||5;
-    const shots=cuts().map(c=>cutLabel(c)+":\n"+shotsOf(c).map(s=>shotKey(s)+": "+(s.desc||"(no description)")+(hasSuper(s)?" | now: ["+s.superType+'] "'+s.superText+'"':"")).join("\n")).join("\n\n");
-    const out=await SAMPLE.json(`Answer with valid JSON only.
+    const cap=Number(S.project.supersCap)||5, look=sty().optionsFrom||"", TYPES=["Lower Thirds","Title Card","End-card"];
+    const shots=cuts().map(c=>cutLabel(c)+":\n"+shotsOf(c).map(s=>shotKey(s)+": "+(s.desc||"(no description)")+(hasSuper(s)?" | on screen now: ["+s.superType+'] "'+s.superText+'"':"")).join("\n")).join("\n\n");
+    const ask=extra=>SAMPLE.json(`Answer with valid JSON only.
 You write the on-screen text for a game trailer: lower thirds over gameplay, title cards (full-screen statements) and the end card.
+Your job is to offer NEW options that sound like this game — its world, its humour, its vocabulary, the way its own menus, signs and characters talk. Someone who knows the game should recognise it from the words alone.
 Rules:
-- Write in the game's own voice and tone, taken from the brief. 2-6 words per card. No generic trailer lines ("An epic adventure awaits").
-- Each line lands one thing the brief asks for, and fits the shot it sits on.
-- Where the brief supplies wording, a tagline, a date, platforms or a call to action, use it word for word. Never invent dates, platforms, prices, player counts or features — if the end card needs one the brief doesn't give, put a placeholder in [SQUARE BRACKETS].
-- Per trailer: at most ${cap} lower thirds, at most 2 title cards, and one end card on the last shot.
-- type is one of: Lower Thirds, Title Card, End-card. Only use shot keys from the list.
+- For EVERY shot that has on-screen text now, give 3 alternatives. Each must be worded differently from the current line and from each other — never repeat or lightly reword what is there.
+- Also suggest text for up to 2 shots per trailer that have none, where a line would help sell what the brief asks for (keep each trailer at ${cap} lower thirds or fewer).
+- 2-6 words each. Use the game's own terms, names and tone from the brief. No generic trailer lines ("An epic adventure awaits", "Experience the journey").
+- Each line still lands the same selling point as the shot it sits on.
+- Dates, platforms, prices, player counts and calls to action: keep them exactly as the brief or the current line gives them. Never invent one — if the end card needs one that isn't given, use a placeholder in [SQUARE BRACKETS].
+- type is one of: ${TYPES.join(", ")}. Only use shot keys from the list.${extra||""}
 
 PROJECT
-${projectText().replace(/ON-SCREEN TEXT — [\s\S]*?(?=\nRequired messaging:)/,"On-screen text: you write it, from the brief.")}
-
+${projectText().replace(/ON-SCREEN TEXT — [\s\S]*?(?=\nRequired messaging:)/,"On-screen text: write new options, from the brief.")}
+${look?"\nTHE GAME'S LOOK: "+look+"\n":""}
 SHOTS
 ${shots}
 
-Return ONLY JSON: {"cards":[{"key":"RDA-03","type":"Lower Thirds","text":"","why":"under 10 words"}]}`,{modelTier:"default",cache:false,timeout:180000});
+Return ONLY JSON: {"cards":[{"key":"RDA-03","type":"Lower Thirds","options":[{"text":"","why":"under 10 words: what in the game this echoes"}]}]}`,{modelTier:"default",cache:false,timeout:180000});
     const byKey={}; S.shots.forEach(s=>byKey[shotKey(s).toLowerCase()]=s);
-    const rows=(out.cards||[]).map(c=>({s:byKey[String(c.key||"").toLowerCase()],type:["Lower Thirds","Title Card","End-card"].includes(c.type)?c.type:"Lower Thirds",text:String(c.text||"").trim(),why:String(c.why||"")})).filter(r=>r.s&&r.text&&!r.s.superArt&&!(normTxt(r.s.superText)===normTxt(r.text)&&r.s.superType===r.type));
+    const read=out=>{ const seen=new Set(); return ((out&&out.cards)||[]).map(c=>{ const s=byKey[String(c.key||"").toLowerCase()]; if(!s||s.superArt||seen.has(s)) return null; seen.add(s);
+      const cur=normTxt(s.superText), got=new Set(), list=(Array.isArray(c.options)?c.options:c.text?[{text:c.text,why:c.why}]:[]).map(o=>({text:String((o&&o.text)||"").trim(),why:String((o&&o.why)||"")})).filter(o=>{ const k=normTxt(o.text); if(!k||k===cur||got.has(k)) return false; got.add(k); return true; }).slice(0,3);
+      return list.length?{s,type:TYPES.includes(c.type)?c.type:(hasSuper(s)?s.superType:"Lower Thirds"),list}:null; }).filter(Boolean); };
+    let rows=read(await ask());
+    if(!rows.length){ say("The AI repeated the current lines — asking again for new ones…"); rows=read(await ask("\n- IMPORTANT: your last answer repeated the current lines. Every option must be new wording.")); }
     clearInterval(tick); copyBusy=false;
-    if(!rows.length){ say((out.cards||[]).length?"The AI had nothing to change — the current text already fits.":"The AI didn't return any lines. Try again.",(out.cards||[]).length?"note":"err"); render(); return; }
-    say(rows.length+" line(s) suggested.");
-    const boxes=rows.map(()=>h("input",{type:"checkbox",checked:true}));
-    openDialog("On-screen text from the AI",[
-      h("p",{class:"note"},"Tick the lines to use. Each one replaces the text on that shot; you can still edit it after."),
-      h("div",{style:"display:flex;flex-direction:column;gap:10px;margin:12px 0"},rows.map((r,i)=>h("label",{class:"row",style:"align-items:flex-start;gap:10px;flex-wrap:nowrap;cursor:pointer"},boxes[i],h("span",null,h("b",null,shotKey(r.s)+" · "+r.type+": "),r.text,h("br"),h("span",{class:"note"},(hasSuper(r.s)?'Replaces "'+r.s.superText+'". ':"")+r.why))))),
-      h("div",{class:"row"},h("button",{class:"btn primary",onclick:()=>{ rows.forEach((r,i)=>{ if(!boxes[i].checked) return; r.s.superType=r.type; r.s.superText=r.text; }); save(); $("#dlg").close(); render(); }},"Use ticked lines"),h("button",{class:"btn",onclick:()=>$("#dlg").close()},"Cancel"))]);
+    if(!rows.length){ say("The AI didn't come back with new lines this time. Try again.","err"); render(); return; }
+    rows.sort((a,b)=>S.shots.indexOf(a.s)-S.shots.indexOf(b.s));
+    say(rows.length+" card(s) with new options.");
+    const pick=rows.map(()=>-1);
+    const radio=(i,v,label,sub)=>{ const r=h("input",{type:"radio",name:"copyopt"+i,checked:v===-1}); r.addEventListener("change",()=>{ pick[i]=v; }); return h("label",{class:"row",style:"align-items:flex-start;gap:8px;flex-wrap:nowrap;cursor:pointer;margin:3px 0"},r,h("span",null,label,sub?h("span",{class:"note"}," — "+sub):null)); };
+    openDialog("On-screen text options",[
+      h("p",{class:"note"},"Pick a line for each card, or keep the current one. You can still edit any line afterwards."),
+      h("div",{style:"display:flex;flex-direction:column;gap:14px;margin:12px 0"},rows.map((r,i)=>h("div",null,h("b",null,shotKey(r.s)+" · "+r.type),h("div",{class:"note"},r.s.desc||""),
+        radio(i,-1,hasSuper(r.s)?'Keep "'+r.s.superText+'"':"Leave without text"),r.list.map((o,k)=>radio(i,k,o.text,o.why))))),
+      h("div",{class:"row"},h("button",{class:"btn primary",onclick:()=>{ rows.forEach((r,i)=>{ if(pick[i]<0) return; r.s.superType=r.type; r.s.superText=r.list[pick[i]].text; }); save(); $("#dlg").close(); render(); }},"Use my picks"),h("button",{class:"btn",onclick:()=>$("#dlg").close()},"Cancel"))]);
   }catch(e){ say("Couldn't write the text: "+((e&&e.message)||"unknown error"),"err"); }
   clearInterval(tick); copyBusy=false; render();
 }
@@ -2110,7 +2119,7 @@ function stepSupers(){
         return h("div",{class:"f"},lab,h("div",{class:"row",style:"flex-wrap:nowrap;gap:6px"},sel("position",POSITIONS),sel("plate",PLATES)),rg); })):h("div",{class:"row",style:"margin-top:12px"},h("button",{class:"btn small",onclick:()=>{ st.types=freshStyle().types; save(); render(); }},"Give title and end cards their own look")),
       h("p",{class:"note"},"Lower thirds use the style above. Title cards and the end card share its font and colours, with their own position, plate and size.")),
       h("p",{class:"note"},"Draft look — devs see these marked as not final.")),
-    h("div",{class:"panel",style:"margin-top:12px"},h("div",{class:"row"},h("b",null,"On-screen text"),h("span",{class:"note"},copyMode()==="mine"?"You're writing it yourself (set on the Brief step).":copyMode()==="brief"?"Taken from the brief where it gives any (set on the Brief step).":"Type it on each card below, or let the AI write it."),h("span",{class:"spacer"}),h("button",{class:"btn small",disabled:!SAMPLE||copyBusy,onclick:()=>suggestCopy()},copyBusy?"Writing…":copyMode()==="ai"?"Write it with AI":"Ask AI for ideas")),cmsg),
+    h("div",{class:"panel",style:"margin-top:12px"},h("div",{class:"row"},h("b",null,"On-screen text"),h("span",{class:"note"},copyMode()==="mine"?"You're writing it yourself (set on the Brief step).":copyMode()==="brief"?"Taken from the brief where it gives any (set on the Brief step).":"Type it on each card below, or let the AI write it."),h("span",{class:"spacer"}),h("button",{class:"btn small",disabled:!SAMPLE||copyBusy,onclick:()=>suggestCopy()},copyBusy?"Writing…":"Suggest lines in the game's voice")),cmsg),
     h("div",{class:"row",style:"margin-top:16px"},h("b",null,items.length+" card(s)"),h("span",{class:"spacer"}),
       h("button",{class:"btn",onclick:e=>downloadAllCardPSDs(e.currentTarget,dmsg)},"Edit all in Photoshop"),
       h("button",{class:"btn",onclick:()=>uploadManyCardArt(dmsg)},"Upload edited cards"),
