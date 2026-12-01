@@ -1729,6 +1729,7 @@ const fontWeight=st=>SINGLE_WEIGHT.has(st.font)?400:((st.weight||700)>=600?700:4
 const loadedFonts=new Set();
 async function ensureFont(st){
   if(st.mode==="psd"&&st.psd) return ensurePsdAssets(st);
+  if(st.plate==="art"&&st.art) await ensureArt(st.art);
   if(st.customFont&&st.font===st.customFont.name){ await addCustomFont(st.customFont); return; }
   const fam=st.font; if(!loadedFonts.has(fam)){ loadedFonts.add(fam);
     const l=document.createElement("link"); l.rel="stylesheet"; l.href="https://fonts.googleapis.com/css2?family="+encodeURIComponent(fam).replace(/%20/g,"+")+(SINGLE_WEIGHT.has(fam)?"":":wght@400;700")+"&display=swap"; document.head.append(l); }
@@ -1746,20 +1747,135 @@ function layoutSuper(text,st,W,H){
   const widths=lines.map(l=>MC.measureText(l).width+trackPx*Math.max(0,l.length-1));
   const lh=Math.round(fs*1.08), textW=Math.max(...widths,1), textH=lh*lines.length;
   const u=Math.max(1,Math.round((st.unit||6)*k*sc)), sw=(st.stroke||0)*k*sc, dp=(st.drop||0)*k*sc, P=st.plate==="panel"?panelOf(st):null, bw=P?Math.max(0,Math.min(3,Number(P.border)||0))*u:0;
-  const padX=Math.round(fs*0.45+sw+(P?bw+u+(P.corner==="pill"?fs*0.3:0)+(P.trim==="side"?3*u:0):0)), padY=Math.round(fs*0.28+sw+(P?bw+(P.inner?u:0)+(P.trim==="caps"?2*u:0):0)), m=Math.round(96*k);
-  const boxW=textW+padX*2, boxH=textH+padY*2+Math.round(dp);
+  let padX=Math.round(fs*0.45+sw+(P?bw+u+(P.corner==="pill"?fs*0.3:0)+(P.trim==="side"?3*u:0):0)); let padY=Math.round(fs*0.28+sw+(P?bw+(P.inner?u:0)+(P.trim==="caps"?2*u:0):0)); const m=Math.round(96*k);
+  const A=st.plate==="art"&&st.art?artGeom(st.art,fs,textH):null;
+  if(A){ padX=A.padX; padY=A.padY; }
+  const boxW=textW+padX*2, boxH=textH+padY*2+(A?0:Math.round(dp));
   let x,y,anchor="start";
   const pos=st.position;
   if(pos.endsWith("center")){ x=(W-boxW)/2; anchor="middle"; } else x=m;
   if(pos.startsWith("lower")) y=H-m-boxH; else if(pos.startsWith("upper")) y=m; else y=(H-boxH)/2;
   x+=(st._dx||0)*k; y+=(st._dy||0)*k;
-  return {fs,fw,lh,lines,widths,textW,textH,padX,padY,box:{x:Math.round(x),y:Math.round(y),w:Math.round(boxW),h:Math.round(boxH)},anchor,trackPx,k,u,sw,dp};
+  return {fs,fw,lh,lines,widths,textW,textH,padX,padY,box:{x:Math.round(x),y:Math.round(y),w:Math.round(boxW),h:Math.round(boxH)},anchor,trackPx,k,u,sw,dp,artS:A?A.s:0};
   function wrapLines(t,maxW,tp){ const words=t.split(/\s+/); const out=[]; let cur="";
     for(const w of words){ const tryL=cur?cur+" "+w:w; const width=MC.measureText(tryL).width+tp*tryL.length; if(width>maxW&&cur){ out.push(cur); cur=w; } else cur=tryL; }
     if(cur) out.push(cur); return out.slice(0,3); }
 }
 const shade=(hex,f)=>"#"+[16,8,0].map(s=>Math.max(0,Math.min(255,Math.round((parseInt(String(hex).slice(1),16)>>s&255)*f))).toString(16).padStart(2,"0")).join("").toUpperCase();
 const inkOf=st=>st.ink||"#12101F";
+/* ---------- plates cut from the game's own UI art (a panel, sign, button or banner taken from a game frame) ----------
+   art = {data (PNG), w, h, l, r, t, b (edge sizes in art pixels), pixel, fill, flat}. Edges keep their shape; only the middle stretches (9-slice). */
+const artImgs=new Map();
+async function ensureArt(a){ if(a&&a.data&&!artImgs.has(a.data)){ try{ artImgs.set(a.data,await loadImg(a.data)); }catch(e){} } }
+function artGeom(a,fs,textH){
+  const inner=Math.max(1,a.h-a.t-a.b), edge=Math.max(a.t,a.b,2);
+  let s=fs*0.35/edge, exact=false; const s1=textH*1.2/inner;
+  if(a.w/a.h>=1.6&&s1*edge>=fs*0.08&&s1*edge<=fs*0.9){ s=s1; exact=true; }   // banner-shaped art: keep its full height, stretch only sideways
+  if(a.pixel) s=Math.max(1,Math.round(s));
+  return {s,padX:Math.round(Math.max(a.l,a.r)*s+fs*0.22),padY:exact?Math.max(0,Math.round((a.h*s-textH)/2)):Math.round(edge*s+fs*0.12)};
+}
+function artSlices(L,st){
+  const a=st.art, b=L.box; let s=L.artS||1; s=Math.min(s,b.w/Math.max(1,a.l+a.r),b.h/Math.max(1,a.t+a.b));
+  const sx=[0,a.l,a.w-a.r,a.w], sy=[0,a.t,a.h-a.b,a.h];
+  const dx=[b.x,Math.round(b.x+a.l*s),Math.round(b.x+b.w-a.r*s),b.x+b.w], dy=[b.y,Math.round(b.y+a.t*s),Math.round(b.y+b.h-a.b*s),b.y+b.h], out=[];
+  for(let j=0;j<3;j++) for(let i=0;i<3;i++){ const q={sx:sx[i],sy:sy[j],sw:sx[i+1]-sx[i],sh:sy[j+1]-sy[j],dx:dx[i],dy:dy[j],dw:dx[i+1]-dx[i],dh:dy[j+1]-dy[j],mid:i===1&&j===1}; if(q.sw>0&&q.sh>0&&q.dw>0&&q.dh>0) out.push(q); }
+  return out;
+}
+function drawPlate(ctx,L,st){
+  if(st.plate==="art"&&st.art){ const a=st.art, im=artImgs.get(a.data); ctx.save(); ctx.imageSmoothingEnabled=!a.pixel;
+    artSlices(L,st).forEach(q=>{ if(q.mid&&a.flat!==false&&a.fill){ ctx.fillStyle=a.fill; ctx.fillRect(q.dx,q.dy,q.dw,q.dh); } else if(im) ctx.drawImage(im,q.sx,q.sy,q.sw,q.sh,q.dx,q.dy,q.dw,q.dh); });
+    ctx.restore(); return; }
+  plateRects(L,st).forEach(q=>{ ctx.globalAlpha=q.o; ctx.fillStyle=q.fill; if(q.rx&&ctx.roundRect){ ctx.beginPath(); ctx.roundRect(q.x,q.y,q.w,q.h,q.rx); ctx.fill(); } else ctx.fillRect(q.x,q.y,q.w,q.h); });
+  ctx.globalAlpha=1;
+}
+function plateSVG(L,st){
+  if(st.plate==="art"&&st.art){ const a=st.art;
+    return `<defs><image id="pa" href="${a.data}" width="${a.w}" height="${a.h}"${a.pixel?' style="image-rendering:pixelated"':""}/></defs>`+artSlices(L,st).map(q=>q.mid&&a.flat!==false&&a.fill?`<rect x="${q.dx}" y="${q.dy}" width="${q.dw}" height="${q.dh}" fill="${a.fill}"/>`:`<svg x="${q.dx}" y="${q.dy}" width="${q.dw}" height="${q.dh}" viewBox="${q.sx} ${q.sy} ${q.sw} ${q.sh}" preserveAspectRatio="none"><use href="#pa"/></svg>`).join(""); }
+  return plateRects(L,st).map(q=>`<rect x="${q.x}" y="${q.y}" width="${q.w}" height="${q.h}" fill="${q.fill}"${q.o<1?` fill-opacity="${q.o}"`:""}${q.rx?` rx="${q.rx}"`:""}/>`).join("");
+}
+/* The sharpest copy of a frame we can get: re-grabbed from the video, or the original screenshot from Drive. */
+async function hiResFrame(f){
+  const s=S.sources.find(x=>x.id===f.sourceId);
+  try{
+    if(s&&f.t!=null&&canPlay(s)){ const mu=await mediaUrl(s), v=await openVideo(mu.url), u=await grab(v,f.t,Math.min(1920,v.videoWidth||1920)); v.removeAttribute("src"); v.load(); return u; }
+    if(s&&f.t==null&&s.driveId&&MCP) return (await driveFile(s.driveId,s.mime||"image/png")).dataUrl;
+  }catch(e){}
+  return f.dataUrl;
+}
+/* Cut a box out of a frame and turn it into a plate: background at the corners removed, the fill colour measured. */
+/* Positions (from one side inward) of clear straight edges running along that side: the starts of borders and fills. */
+function edgeGroups(n,span,get){ const lim=Math.max(3,Math.floor(n*0.18)), groups=[], D=(p,q)=>Math.abs(p[0]-q[0])+Math.abs(p[1]-q[1])+Math.abs(p[2]-q[2]); let prev=-9;
+  for(let i=1;i<lim;i++){ let sum=0,cnt=0; for(let j=Math.floor(span*0.3);j<span*0.7;j+=Math.max(1,Math.floor(span/24))){ sum+=D(get(i,j),get(i-1,j)); cnt++; } if(cnt&&sum/cnt>45){ if(i-prev>2) groups.push(i); prev=i; } }
+  return groups; }
+async function artFromCrop(srcUrl,x,y,w,h,pixel){
+  const im=await loadImg(srcUrl); x=Math.max(0,Math.round(x)); y=Math.max(0,Math.round(y)); w=Math.min(im.width-x,Math.round(w)); h=Math.min(im.height-y,Math.round(h));
+  if(w<8||h<6) throw new Error("That box is too small.");
+  // A box drawn a little too wide still has scenery around the panel. Where a side shows two clear edges (scenery→border, border→fill), cut at the outer one —
+  // unless the outer strip is the same colour and thickness on all four sides, which is what a real border looks like.
+  { const t=document.createElement("canvas"); t.width=w; t.height=h; const tg=t.getContext("2d",{willReadFrequently:true}); tg.drawImage(im,x,y,w,h,0,0,w,h); const td=tg.getImageData(0,0,w,h).data;
+    const P=(px,py)=>{ const i=(py*w+px)*4; return [td[i],td[i+1],td[i+2]]; };
+    const sides=[[w,h,(i,j)=>P(i,j)],[w,h,(i,j)=>P(w-1-i,j)],[h,w,(i,j)=>P(j,i)],[h,w,(i,j)=>P(j,h-1-i)]].map(([n,span,get])=>{ const gr=edgeGroups(n,span,get), cut=gr.length>=2?gr[0]:0; let m=[0,0,0],c=0;
+      if(cut) for(let j=Math.floor(span*0.3);j<span*0.7;j+=Math.max(1,Math.floor(span/24))){ const q=get(Math.floor(cut/2),j); m[0]+=q[0]; m[1]+=q[1]; m[2]+=q[2]; c++; } return {cut,col:c?m.map(v=>v/c):null}; });
+    const cuts4=sides.map(q=>q.cut), cd=(p,q)=>Math.abs(p[0]-q[0])+Math.abs(p[1]-q[1])+Math.abs(p[2]-q[2]);
+    const border=cuts4.every(v=>v>0)&&Math.max(...cuts4)-Math.min(...cuts4)<=2&&sides.every(q=>cd(q.col,sides[0].col)<40);
+    if(!border&&w-cuts4[0]-cuts4[1]>=8&&h-cuts4[2]-cuts4[3]>=6){ x+=cuts4[0]; y+=cuts4[2]; w-=cuts4[0]+cuts4[1]; h-=cuts4[2]+cuts4[3]; } }
+  const sc=Math.min(1,900/w), W=Math.max(8,Math.round(w*sc)), H=Math.max(6,Math.round(h*sc)), c=document.createElement("canvas"); c.width=W; c.height=H;
+  const g=c.getContext("2d",{willReadFrequently:true}); g.imageSmoothingEnabled=!pixel; g.drawImage(im,x,y,w,h,0,0,W,H);
+  const id=g.getImageData(0,0,W,H), d=id.data, at=(px,py)=>{ const i=(py*W+px)*4; return [d[i],d[i+1],d[i+2]]; }, dist=(a,b)=>Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])+Math.abs(a[2]-b[2]);
+  // Rounded or shaped panels: if all four corners are the same background colour and the panel's edge isn't, clear it from the corners inward.
+  const cs=[[0,0],[W-1,0],[0,H-1],[W-1,H-1]].map(([cx,cy])=>at(cx,cy)), edgeMid=at(Math.round(W/2),Math.min(H-1,2));
+  if(cs.every(k=>dist(k,cs[0])<60)&&dist(cs[0],edgeMid)>70){ const seen=new Uint8Array(W*H), stack=[[0,0],[W-1,0],[0,H-1],[W-1,H-1]], bg=cs[0]; let cleared=0;
+    while(stack.length){ const [px,py]=stack.pop(); if(px<0||py<0||px>=W||py>=H) continue; const k=py*W+px; if(seen[k]) continue; seen[k]=1; if(dist(at(px,py),bg)>80) continue; d[k*4+3]=0; cleared++; stack.push([px+1,py],[px-1,py],[px,py+1],[px,py-1]); }
+    if(cleared<W*H*0.35) g.putImageData(id,0,0); }
+  const alpha=(px,py)=>d[(py*W+px)*4+3];
+  // Fill = the most common colour in the middle of the art (the game's own text in there is the minority).
+  const buckets=new Map(); for(let py=Math.round(H*0.25);py<H*0.75;py++) for(let px=Math.round(W*0.2);px<W*0.8;px++){ const q=at(px,py), k=(q[0]>>4)<<8|(q[1]>>4)<<4|(q[2]>>4), v=buckets.get(k)||[0,0,0,0]; v[0]++; v[1]+=q[0]; v[2]+=q[1]; v[3]+=q[2]; buckets.set(k,v); }
+  const top=[...buckets.values()].sort((a,b)=>b[0]-a[0])[0]||[1,20,18,30], fc=[top[1]/top[0],top[2]/top[0],top[3]/top[0]];
+  const fill="#"+fc.map(v=>Math.round(v).toString(16).padStart(2,"0")).join("").toUpperCase();
+  // Edge = how far in from each side until the fill colour starts (the border), or the corner's curve, whichever is larger.
+  const isFill=(px,py)=>alpha(px,py)>0&&dist(at(px,py),fc)<46;
+  const run=(n,get,from)=>{ for(let i=from||0;i<n;i++){ if(get(i)&&get(Math.min(n-1,i+1))&&get(Math.min(n-1,i+2))) return i; } return Math.round(n*0.5); };
+  const e0=[edgeGroups(W,H,(i,j)=>at(i,j)),edgeGroups(W,H,(i,j)=>at(W-1-i,j)),edgeGroups(H,W,(i,j)=>at(j,i)),edgeGroups(H,W,(i,j)=>at(j,H-1-i))].map(gr=>gr[0]||0);
+  const med=a=>a.slice().sort((x,y)=>x-y)[Math.floor(a.length/2)], rows=[0.35,0.5,0.65].map(f=>Math.round(H*f)), cols=[0.3,0.5,0.7].map(f=>Math.round(W*f));
+  const bl=med(rows.map(y0=>run(W>>1,i=>isFill(i,y0),e0[0]))), br=med(rows.map(y0=>run(W>>1,i=>isFill(W-1-i,y0),e0[1]))), bt=med(cols.map(x0=>run(H>>1,i=>isFill(x0,i),e0[2]))), bb=med(cols.map(x0=>run(H>>1,i=>isFill(x0,H-1-i),e0[3])));
+  const rad=Math.max(run(W>>1,i=>alpha(i,0)>0),run(W>>1,i=>alpha(W-1-i,0)>0),run(H>>1,i=>alpha(0,i)>0));
+  const cap=(v,n)=>Math.max(2,Math.min(Math.floor(n*0.45),v)), m=pixel?1:3;
+  const lr=cap(Math.max(bl,br,rad)+m,W), tb=cap(Math.max(bt,bb,Math.min(rad,H))+m,H);
+  return {data:c.toDataURL("image/png"),w:W,h:H,l:lr,r:lr,t:tb,b:tb,pixel:!!pixel,fill,flat:true};
+}
+function artOption(art,why){
+  const st=sty(), base=(st.options&&st.options[0]&&st.options[0].style)||st, ink=inkOf(base), px=!!art.pixel;
+  const text=contrast("#FFFFFF",art.fill)>=contrast(ink,art.fill)?"#FFFFFF":ink, weak=Math.max(contrast("#FFFFFF",art.fill),contrast(ink,art.fill))<4.5;
+  const style=Object.assign({},{upper:base.upper,tracking:base.tracking,size:base.size,pixel:px,unit:base.unit||6,ink,accent:base.accent,plateColor:art.fill,plateOpacity:1,position:"lower-center",shadow:false},
+    {plate:"art",art,text,stroke:weak||text==="#FFFFFF"&&px?(px?8:4):0,drop:px&&(weak||text==="#FFFFFF")?8:0});
+  if(base.font&&FONT_CHOICES.includes(base.font)) style.font=base.font;
+  return {name:"From the game's UI",why:why||"Cut straight from the game's own interface, so the plate is the game's art.",style,fromGame:true};
+}
+function addArtOption(art,why){ const st=sty(), o=artOption(art,why); st.options=[o].concat((st.options||[]).filter(x=>!x.fromGame)); return o; }
+/* Pick the plate yourself: drag a box around one of the game's panels on a still. */
+function pickGameArt(){
+  const frames=S.frames.filter(f=>f.dataUrl);
+  if(!frames.length){ alert("Add stills or link the game folder first — the plate is cut from a game frame."); return; }
+  let idx=Math.max(0,frames.findIndex(f=>f.t==null)), srcUrl=null, im=null, sel=null, down=null;
+  const cv=h("canvas",{style:"width:100%;display:block;border-radius:8px;cursor:crosshair;touch-action:none;background:#000"});
+  const info=h("span",{class:"note"}), pix=h("input",{type:"checkbox",checked:!!sty().pixel}), useBtn=h("button",{class:"btn primary",disabled:true},"Use this as the plate");
+  const draw=()=>{ if(!im) return; const x=cv.getContext("2d"); x.drawImage(im,0,0,cv.width,cv.height); if(!sel) return;
+    x.fillStyle="rgba(0,0,0,.5)"; x.fillRect(0,0,cv.width,sel.y); x.fillRect(0,sel.y+sel.h,cv.width,cv.height-sel.y-sel.h); x.fillRect(0,sel.y,sel.x,sel.h); x.fillRect(sel.x+sel.w,sel.y,cv.width-sel.x-sel.w,sel.h);
+    x.strokeStyle="#fff"; x.lineWidth=Math.max(2,cv.width/500); x.strokeRect(sel.x,sel.y,sel.w,sel.h); };
+  const load=async()=>{ sel=null; useBtn.disabled=true; const f=frames[idx]; info.textContent="Frame "+(idx+1)+" of "+frames.length+" · "+f.sourceName; srcUrl=f.dataUrl; im=await loadImg(srcUrl); cv.width=im.width; cv.height=im.height; draw();
+    hiResFrame(f).then(async u=>{ if(!u||u===srcUrl||frames[idx]!==f) return; const big=await loadImg(u), k=big.width/im.width; if(sel) sel={x:sel.x*k,y:sel.y*k,w:sel.w*k,h:sel.h*k}; srcUrl=u; im=big; cv.width=big.width; cv.height=big.height; draw(); }).catch(()=>{}); };
+  const pos=e=>{ const r=cv.getBoundingClientRect(); return {x:Math.max(0,Math.min(cv.width,(e.clientX-r.left)*cv.width/r.width)),y:Math.max(0,Math.min(cv.height,(e.clientY-r.top)*cv.height/r.height))}; };
+  cv.addEventListener("pointerdown",e=>{ cv.setPointerCapture(e.pointerId); down=pos(e); sel=null; draw(); });
+  cv.addEventListener("pointermove",e=>{ if(!down) return; const q=pos(e); sel={x:Math.min(down.x,q.x),y:Math.min(down.y,q.y),w:Math.abs(q.x-down.x),h:Math.abs(q.y-down.y)}; draw(); });
+  const up=()=>{ down=null; useBtn.disabled=!(sel&&sel.w>=12&&sel.h>=8); }; cv.addEventListener("pointerup",up); cv.addEventListener("pointercancel",up);
+  useBtn.addEventListener("click",async()=>{ useBtn.disabled=true; try{ const art=await artFromCrop(srcUrl,sel.x,sel.y,sel.w,sel.h,pix.checked); await ensureArt(art); const o=addArtOption(art,"The panel you picked from the game."); $("#dlg").close(); await applyStyleOption(o); }catch(e){ alert((e&&e.message)||"Couldn't use that box."); useBtn.disabled=false; } });
+  const nav=d=>{ idx=(idx+d+frames.length)%frames.length; load(); };
+  openDialog("Pick the plate from the game",[
+    h("p",{class:"note"},"Drag a tight box around one of the game's own panels, signs, buttons or banners. Its edges become the plate; the middle stretches to fit each line of text."),
+    h("div",{class:"row",style:"margin:8px 0"},h("button",{class:"btn small",onclick:()=>nav(-1)},"‹ Previous frame"),h("button",{class:"btn small",onclick:()=>nav(1)},"Next frame ›"),info,h("span",{class:"spacer"}),h("label",{class:"row",style:"font-size:14px"},pix,"Pixel art (keep hard edges)")),
+    cv,h("div",{class:"row",style:"margin-top:12px"},useBtn,h("button",{class:"btn",onclick:()=>$("#dlg").close()},"Cancel"))]);
+  $("#dlg").classList.add("ws"); load();
+}
 /* The plate as plain rectangles {x,y,w,h,fill,o,rx}, back to front. */
 function plateRects(L,st){
   const b=L.box, k=L.k, u=L.u, op=st.plateOpacity, R=[], r=(x,y,w,h,fill,o,rx)=>{ if(w>0&&h>0) R.push({x,y,w,h,fill,o:o==null?1:o,rx:rx||0}); };
@@ -1786,7 +1902,7 @@ function designSVG(text,st,W=1920,H=1080,opts={}){
   const L=layoutSuper(text,st,W,H), b=L.box, ink=inkOf(st);
   const tx=L.anchor==="middle"?b.x+b.w/2:b.x+L.padX;
   const fontCss=opts.embedFontLink?`<style>@import url('https://fonts.googleapis.com/css2?family=${encodeURIComponent(st.font).replace(/%20/g,"+")}${SINGLE_WEIGHT.has(st.font)?"":":wght@400;700"}&amp;display=swap');</style>`:"";
-  const plate=plateRects(L,st).map(q=>`<rect x="${q.x}" y="${q.y}" width="${q.w}" height="${q.h}" fill="${q.fill}"${q.o<1?` fill-opacity="${q.o}"`:""}${q.rx?` rx="${q.rx}"`:""}/>`).join("");
+  const plate=plateSVG(L,st);
   const shadow=st.shadow?`<filter id="sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="${Math.round(3*L.k)}" stdDeviation="${Math.round(4*L.k)}" flood-color="#000" flood-opacity="0.6"/></filter>`:"";
   const spans=dy=>L.lines.map((ln,i)=>`<tspan x="${tx}" y="${b.y+L.padY+L.fs*0.86+i*L.lh+dy}">${esc(ln)}</tspan>`).join("");
   const attrs=`font-family="${esc(st.font)}, sans-serif" font-weight="${L.fw}" font-size="${L.fs}" letter-spacing="${(st.tracking*L.fs).toFixed(1)}" text-anchor="${L.anchor}"`;
@@ -1799,8 +1915,7 @@ function designSVG(text,st,W=1920,H=1080,opts={}){
 /* Canvas render (for burned-in stills and PNGs). */
 function designDraw(ctx,text,st,W,H){
   const L=layoutSuper(text,st,W,H), b=L.box, ink=inkOf(st); ctx.save();
-  plateRects(L,st).forEach(q=>{ ctx.globalAlpha=q.o; ctx.fillStyle=q.fill; if(q.rx&&ctx.roundRect){ ctx.beginPath(); ctx.roundRect(q.x,q.y,q.w,q.h,q.rx); ctx.fill(); } else ctx.fillRect(q.x,q.y,q.w,q.h); });
-  ctx.globalAlpha=1;
+  drawPlate(ctx,L,st);
   ctx.font=L.fw+" "+L.fs+"px \""+st.font+"\", sans-serif"; ctx.textBaseline="alphabetic";
   if("letterSpacing" in ctx) ctx.letterSpacing=(st.tracking*L.fs).toFixed(1)+"px";
   ctx.textAlign=L.anchor==="middle"?"center":"left"; ctx.lineJoin=st.pixel?"miter":"round"; ctx.miterLimit=2; ctx.lineWidth=L.sw*2;
@@ -1829,7 +1944,7 @@ function aePostScript(st){ if(st.customFont&&st.font===st.customFont.name&&st.cu
 function designAE(items,st){
   const rgb=c=>{ const n=parseInt(String(c).slice(1),16); return "["+[(n>>16&255)/255,(n>>8&255)/255,(n&255)/255].map(v=>v.toFixed(4)).join(",")+"]"; };
   const comps=items.map(it=>{ const cs=it.st||st, L=layoutSuper(it.text,cs,1920,1080), b=L.box;
-    return `{size:${L.fs},center:${cs.position.endsWith("center")},stroke:${(L.sw*2).toFixed(1)},drop:${L.dp.toFixed(1)},name:${JSON.stringify(it.name)},text:${JSON.stringify(L.lines.join("\r"))},still:${JSON.stringify(it.still||"")},tx:${(L.anchor==="middle"?b.x+b.w/2:b.x+L.padX).toFixed(1)},ty:${(b.y+L.padY+L.fs*0.86).toFixed(1)},rects:[${plateRects(L,cs).map(q=>`[${q.x.toFixed(1)},${q.y.toFixed(1)},${q.w.toFixed(1)},${q.h.toFixed(1)},${rgb(q.fill)},${Math.round(q.o*100)},${q.rx||0}]`).join(",")}]}`; }).join(",\n  ");
+    return `{art:${JSON.stringify(cs.plate==="art"&&it.art?"../"+it.art:"")},size:${L.fs},center:${cs.position.endsWith("center")},stroke:${(L.sw*2).toFixed(1)},drop:${L.dp.toFixed(1)},name:${JSON.stringify(it.name)},text:${JSON.stringify(L.lines.join("\r"))},still:${JSON.stringify(it.still||"")},tx:${(L.anchor==="middle"?b.x+b.w/2:b.x+L.padX).toFixed(1)},ty:${(b.y+L.padY+L.fs*0.86).toFixed(1)},rects:[${(cs.plate==="art"?[]:plateRects(L,cs)).map(q=>`[${q.x.toFixed(1)},${q.y.toFixed(1)},${q.w.toFixed(1)},${q.h.toFixed(1)},${rgb(q.fill)},${Math.round(q.o*100)},${q.rx||0}]`).join(",")}]}`; }).join(",\n  ");
   return `// Tech Script Generator — builds one After Effects comp per on-screen text card.
 // File > Scripts > Run Script File… and pick this file. Keep it in the same folder as the "stills" folder.
 // Font: ${st.font} (${aePostScript(st)}). Install it first (Google Fonts / Adobe Fonts, or the fonts folder in this zip) so the text layer uses it.
@@ -1845,7 +1960,8 @@ for(var i=0;i<CARDS.length;i++){
   var c=CARDS[i];
   var comp=app.project.items.addComp(c.name,1920,1080,1,5,30); comp.parentFolder=folder;
   if(c.still){ var f=new File(here.fsName+"/"+c.still); if(f.exists){ var foot=app.project.importFile(new ImportOptions(f)); foot.parentFolder=folder; var bg=comp.layers.add(foot); bg.name="Reference still (guide)"; bg.guideLayer=true; var s=Math.max(1920/foot.width,1080/foot.height)*100; bg.property("Scale").setValue([s,s]); } }
-  if(c.rects.length){
+  if(c.art){ var pf=new File(here.fsName+"/"+c.art); if(pf.exists){ var pfoot=app.project.importFile(new ImportOptions(pf)); pfoot.parentFolder=folder; var pl=comp.layers.add(pfoot); pl.name="Plate (game art)"; } }
+  else if(c.rects.length){
     var sh=comp.layers.addShape(); sh.name="Plate"; sh.property("Transform").property("Position").setValue([0,0]); sh.property("Transform").property("Anchor Point").setValue([0,0]);
     for(var j=c.rects.length-1;j>=0;j--){ var q=c.rects[j]; // first group draws on top
       var g=sh.property("Contents").addProperty("ADBE Vector Group"); g.name="Plate part "+(j+1);
@@ -1882,6 +1998,7 @@ async function downloadSupersZip(btn,msg){
       if(it.s.superArt){ z.file("edited_in_photoshop/"+nm+".png",await overlayPNG(it.s)); z.file("png_transparent/"+nm+".png",await overlayPNG(it.s)); continue; }
       const cst=cardStyle(it.s); it.st=cst;
       z.file("svg/"+nm+".svg",superSVG(it.text,cst,1920,1080,{embedFontLink:true}));
+      if(!isPsd(st)&&cst.plate==="art"&&cst.art){ await ensureArt(cst.art); const pc=document.createElement("canvas"); pc.width=1920; pc.height=1080; drawPlate(pc.getContext("2d"),layoutSuper(it.text,cst,1920,1080),cst); it.art="plates/plate_"+it.key+".png"; z.file(it.art,pc.toDataURL("image/png").split(",")[1],{base64:true}); }
       if(isPsd(st)){ it.art="psd_layers/artwork_"+it.key+".png"; z.file(it.art,renderArtwork(cst,1920,1080).toDataURL("image/png").split(",")[1],{base64:true}); }
       z.file("png_transparent/"+nm+".png",await overlayPNG(it.s));
       const f=it.s.selected&&it.s.selected!=="none"?frameById(it.s.selected):null;
@@ -1946,7 +2063,7 @@ async function applyStyleOption(o){
   const st=sty(), gameFont=st.customFont&&st.customFont.fromGame?st.customFont.name:"";
   Object.assign(st,o.style); if(gameFont||(st.customFont&&!o.style.font)) st.font=(st.customFont||{}).name||st.font;
   st.mode="design"; st.chosen=o.name;
-  const keep=o.style.plate==="panel"?"panel":"none";   // title and end cards follow the chosen style, centred and larger
+  const keep=o.style.plate==="panel"?"panel":o.style.plate==="art"?"art":"none";   // title and end cards follow the chosen style, centred and larger
   st.types={title:{position:"center",size:Math.round(o.style.size*1.5),plate:keep},end:{position:"center",size:Math.round(o.style.size*1.3),plate:keep}};
   try{ await ensureFont(st); }catch(e){}
   const n=fitCards(); styleNote=n?"“"+o.name+"” applied to "+n+" card(s), each fitted to its own text.":"“"+o.name+"” chosen. Add on-screen text to shots and the cards are built in it."; styleNoteCls="okc";
@@ -1957,17 +2074,18 @@ async function suggestStyles(){
   if(styleBusy) return; styleBusy=true; const st=sty(); st.optionsTried=true;
   const say=(t,cls)=>{ styleNote=t; styleNoteCls=cls||"note"; const el=$("#styleMsg"); if(el){ el.textContent=t; el.className=styleNoteCls; } };
   say("Reading the game's art and colours…"); render();
-  let ai={}, pal=null, aiErr="";
+  let ai={}, pal=null, aiErr="", uiFramesKept=[];
   try{ pal=await gamePalette(); }catch(e){}
   if(SAMPLE){ try{
-    let sheets; if(pal){ try{ sheets=await contactSheets(pal.frames); }catch(e){} }
-    const gameFont=st.customFont&&st.customFont.fromGame?st.customFont.name:"";
+    let sheets, uiFrames=[]; if(pal){ try{ const shots=S.frames.filter(f=>f.dataUrl&&f.t==null), rest=pal.frames.filter(f=>!shots.includes(f)); uiFrames=shots.concat(rest).slice(0,3);
+      sheets=[]; for(const f of uiFrames) sheets.push(await (await fetch(f.dataUrl)).blob()); if(!sheets.length) sheets=undefined; }catch(e){ sheets=undefined; uiFrames=[]; } }
+    const gameFont=st.customFont&&st.customFont.fromGame?st.customFont.name:""; uiFramesKept=uiFrames;
     ai=await SAMPLE.json(`Answer with valid JSON only.
 You are a motion designer preparing the on-screen text graphics (lower thirds, title cards, end card) for a game trailer. They must look like they belong to THIS game.
 
 Game: ${S.project.game||"(not given)"}
 ${pal?`
-The attached sheet shows frames from the game. Look at the art style, and at the shapes, colours and lettering of its HUD, menus and signs.
+The attached ${uiFrames.length} image(s) are full frames from the game (image 1${uiFrames.length>1?" to "+uiFrames.length:""}). Look closely at the art style, and at the shapes, colours and lettering of its HUD, menus and signs.
 COLOURS MEASURED FROM THOSE FRAMES — most common: ${pal.main.join(", ")}${pal.vivid.length?"; most vivid: "+pal.vivid.join(", "):""}.`:`
 No game frames are available yet. All you have is this opening of the brief — use only what it says about the art, setting and tone:
 ${String(S.project.brief||"").slice(0,700)}`}
@@ -1980,11 +2098,18 @@ Work it out the way a designer would: study the game's own interface first, then
 - accent: the game's most recognisable bright colour. textColor: the light colour its UI text uses.
 - ${gameFont?`The game's own font (${gameFont}) will be used; still return the closest match as font.`:"font: the closest to the game's own lettering."} Choose from: ${FONT_CHOICES.join(", ")}. (Pixel art → Pixelify Sans, Press Start 2P, Silkscreen. Sci-fi → Orbitron, Audiowide, Exo 2, Russo One. Horror or grim → Creepster, Special Elite. Fantasy or historical → Cinzel, Cormorant Garamond, Playfair Display. Loud action or arcade → Bebas Neue, Anton, Bungee, Archivo Black. Friendly or cosy → Poppins, Righteous, Montserrat.)
 - upper: true if all caps suits it. tracking: letter spacing, 0 to 0.12. size: 64 to 110.
-- recommended: the style that suits this game best — "Game UI panel" (a plate shaped like the game's UI), "Text only" (lettering with no plate), "Accent bar" (dark bar with an accent line) or "Colour block" (solid bright block). why: one sentence naming what in the game it comes from.
-Return ONLY JSON: {"artStyle":"","pixelArt":false,"uiLook":"","uiPanel":{"corner":"square","border":1,"borderColor":"#RRGGBB","inner":false,"trim":"none","fill":"#RRGGBB","opacity":1},"textTreatment":"outline","outlineWeight":5,"accent":"#RRGGBB","textColor":"#RRGGBB","font":"","upper":true,"tracking":0.04,"size":84,"recommended":"","why":""}`,{images:sheets,modelTier:sheets?"default":"quick",cache:false,timeout:180000});
+- uiBox: point at the single clearest example of the game's OWN panel, sign, button or banner in the images — one flat element that text sits on, ideally empty, not the whole HUD. Give {"image": which image (1, 2 or 3), "box":[left, top, right, bottom]} with each number from 0 to 1000 as a fraction of that image's width and height, drawn tight around the element. Use null if no such element is visible.
+- recommended: the style that suits this game best — "From the game's UI" (the element in uiBox, used as the plate), "Game UI panel" (a plate shaped like the game's UI), "Text only" (lettering with no plate), "Accent bar" (dark bar with an accent line) or "Colour block" (solid bright block). why: one sentence naming what in the game it comes from.
+Return ONLY JSON: {"artStyle":"","pixelArt":false,"uiLook":"","uiPanel":{"corner":"square","border":1,"borderColor":"#RRGGBB","inner":false,"trim":"none","fill":"#RRGGBB","opacity":1},"uiBox":{"image":1,"box":[0,0,0,0]},"textTreatment":"outline","outlineWeight":5,"accent":"#RRGGBB","textColor":"#RRGGBB","font":"","upper":true,"tracking":0.04,"size":84,"recommended":"","why":""}`,{images:sheets,modelTier:sheets?"default":"quick",cache:false,timeout:180000});
   }catch(e){ ai={}; aiErr=(e&&e.message)||"AI error"; } }
-  const opts=styleOptionsFrom(pal,ai||{}), rec=opts.find(o=>o.name.toLowerCase()===String((ai&&ai.recommended)||"").toLowerCase());
-  if(rec){ rec.recommended=true; if(ai.why) rec.why=ai.why; opts.splice(opts.indexOf(rec),1); opts.unshift(rec); }
+  const opts=styleOptionsFrom(pal,ai||{}); let fromGame=null;
+  try{ const ub=ai&&ai.uiBox, f=ub&&uiFramesKept[(Number(ub.image)||1)-1], bx=ub&&Array.isArray(ub.box)&&ub.box.length===4?ub.box.map(Number):null;
+    if(f&&bx&&bx.every(isFinite)){ say("Cutting the plate out of the game's UI…"); const u=await hiResFrame(f), im=await loadImg(u), ref=await loadImg(f.dataUrl);
+      const mx=Math.max(...bx), div=mx<=1.5?[1,1]:mx<=1000?[1000,1000]:[ref.width,ref.height];   // fractions, per-mille, or pixels of the image it saw
+      const x1=Math.min(bx[0],bx[2])/div[0], x2=Math.max(bx[0],bx[2])/div[0], y1=Math.min(bx[1],bx[3])/div[1], y2=Math.max(bx[1],bx[3])/div[1];
+      if(x2-x1>=0.03&&y2-y1>=0.015&&x2-x1<=0.9&&y2-y1<=0.6&&x2<=1.02&&y2<=1.02){ st.options=opts; const art=await artFromCrop(u,x1*im.width,y1*im.height,(x2-x1)*im.width,(y2-y1)*im.height,!!ai.pixelArt); await ensureArt(art); fromGame=artOption(art,ai.uiLook?"Cut from the game's own UI: "+ai.uiLook:""); opts.unshift(fromGame); } } }catch(e){}
+  const rec=opts.find(o=>o.name.toLowerCase()===String((ai&&ai.recommended)||"").toLowerCase());
+  if(rec){ rec.recommended=true; if(ai.why&&rec!==fromGame) rec.why=ai.why; if(!fromGame){ opts.splice(opts.indexOf(rec),1); opts.unshift(rec); } }
   st.options=opts; st.optionsFrom=[ai&&ai.artStyle,pal?"colours measured from "+pal.frames.length+" game frame(s)":"no game frames yet — link the game folder or add stills for the game's real colours"].filter(Boolean).join(" · ");
   styleBusy=false; say(aiErr?"The AI couldn't read the art ("+aiErr+") — these come from the game's measured colours only.":"",aiErr?"err":"note"); save(); render();
 }
@@ -2104,7 +2229,7 @@ function stepSupers(){
     h("div",{class:"row",style:"margin-bottom:12px"},h("div",{role:"tablist",style:"display:inline-flex;background:var(--fill);border-radius:10px;padding:3px;gap:2px"},
       [["design","Simple design"],["psd","PSD template"]].map(([m,lab])=>h("button",{role:"tab","aria-selected":(st.mode||"design")===m?"true":"false",class:"btn small",style:(st.mode||"design")===m?"background:var(--paper);box-shadow:0 1px 3px rgba(0,0,0,.12)":"background:transparent",onclick:()=>{ st.mode=m; save(); render(); }},lab)))),
     isPsd(st)||st.mode==="psd"?psdPanel(refresh):h("div",{class:"panel"},
-      h("div",{class:"row"},h("b",null,"Style"),h("span",{class:"note"},st.options&&st.options.length?(st.chosen?"Pick another any time — every card is rebuilt in it.":"Pick a design. Your cards are then built in it with their real text."):"Designs come from the game's look: its font, colours and UI."),h("span",{class:"spacer"}),h("button",{class:"btn primary small",disabled:styleBusy,onclick:()=>suggestStyles()},styleBusy?"Reading the game…":(st.options&&st.options.length?"Suggest again":"Suggest styles from the game")),h("button",{class:"btn small",onclick:()=>{ const cf=st.customFont; S.style=freshStyle(); if(cf){ S.style.customFont=cf; S.style.font=cf.name; } save(); render(); }},"Reset")),
+      h("div",{class:"row"},h("b",null,"Style"),h("span",{class:"note"},st.options&&st.options.length?(st.chosen?"Pick another any time — every card is rebuilt in it.":"Pick a design. Your cards are then built in it with their real text."):"Designs come from the game's look: its font, colours and UI."),h("span",{class:"spacer"}),h("button",{class:"btn primary small",disabled:styleBusy,onclick:()=>suggestStyles()},styleBusy?"Reading the game…":(st.options&&st.options.length?"Suggest again":"Suggest styles from the game")),h("button",{class:"btn small",onclick:pickGameArt,title:"Drag a box around one of the game's own panels on a still"},"Pick the plate from a still"),h("button",{class:"btn small",onclick:()=>{ const cf=st.customFont; S.style=freshStyle(); if(cf){ S.style.customFont=cf; S.style.font=cf.name; } save(); render(); }},"Reset")),
       h("p",{class:styleNoteCls,id:"styleMsg",style:"margin:6px 0 0"},styleNote),
       st.optionsFrom?h("p",{class:"note",style:"margin:4px 0 0"},"Based on: "+st.optionsFrom):null,
       styleOptionTiles("Lower third text"),
@@ -2113,12 +2238,15 @@ function stepSupers(){
       h("div",{class:"grid2",style:"margin-top:10px;grid-template-columns:repeat(auto-fill,minmax(180px,1fr))"},
         h("label",{class:"f"},"Font",selectOf("font",st.customFont?[st.customFont.name,...FONT_CHOICES]:FONT_CHOICES),h("button",{class:"btn ghost small",style:"align-self:flex-start;padding:2px 0",onclick:()=>fontUploader(cf=>{ st.customFont=cf; st.font=cf.name; save(); render(); })},"Upload font file"),
           gf()&&gf().fonts&&gf().fonts.length?(()=>{ const sel=h("select",{"aria-label":"Font from the game folder",onchange:async e=>{ const f=gf().fonts.find(x=>x.id===e.target.value); if(!f) return; try{ await loadGameFont(f); gf().fontUsed=st.customFont.name; }catch(err){ alert("Couldn't load that font: "+((err&&err.message)||err)); } render(); }},[h("option",{value:""},"From the game folder…"),...gf().fonts.map(f=>h("option",{value:f.id,selected:!!(st.customFont&&st.customFont.fromGame===f.id)},f.name))]); return sel; })():null), fld("Size",range("size",36,160,2)), fld("Letter spacing",range("tracking",-0.05,0.3,0.01)),
-        fld("Text colour",color("text")), fld("Plate",selectOf("plate",PLATES)), fld("Plate colour",color("plateColor")),
+        fld("Text colour",color("text")), fld("Plate",selectOf("plate",st.art?PLATES.concat("art"):PLATES)), fld("Plate colour",color("plateColor")),
         fld("Plate opacity",range("plateOpacity",0,1,0.05)), fld("Accent",color("accent")), fld("Position",selectOf("position",POSITIONS)),
         st.plate==="panel"?(()=>{ const P=st.panel=panelOf(st), setP=(f,v)=>{ P[f]=v; save(); refresh(); }, sel=(f,o)=>h("select",{"aria-label":"Panel "+f,onchange:e=>setP(f,e.target.value)},o.map(v=>h("option",{value:v,selected:P[f]===v},v)));
           const br=h("input",{type:"range",min:0,max:3,step:1,value:P.border,"aria-label":"Panel border"}); br.addEventListener("input",e=>setP("border",Number(e.target.value)));
           const inn=h("input",{type:"checkbox",checked:!!P.inner}); inn.addEventListener("change",e=>setP("inner",e.target.checked));
           return h("div",{class:"f"},"Panel shape",h("div",{class:"row",style:"flex-wrap:nowrap;gap:6px"},sel("corner",CORNERS),sel("trim",TRIMS)),br,h("label",{class:"row",style:"font-size:14px"},inn,"Inner edge")); })():null,
+        st.plate==="art"&&st.art?(()=>{ const a=st.art, rng=(lab,keys,max)=>{ const i=h("input",{type:"range",min:1,max:Math.max(2,max),step:1,value:a[keys[0]],"aria-label":lab}); i.addEventListener("input",e=>{ keys.forEach(k=>a[k]=Number(e.target.value)); save(); refresh(); }); return h("label",{class:"f"},lab,i); };
+          const chk=(k,lab,inv)=>{ const c=h("input",{type:"checkbox",checked:inv?a[k]!==false:!!a[k]}); c.addEventListener("change",e=>{ a[k]=e.target.checked; save(); refresh(); }); return h("label",{class:"row",style:"font-size:14px"},c,lab); };
+          return h("div",{class:"f"},"Game-art plate",rng("Side edges",["l","r"],Math.floor(a.w/2)-1),rng("Top and bottom edges",["t","b"],Math.floor(a.h/2)-1),chk("flat","Plain centre (hides the game's own text)",true),chk("pixel","Pixel-sharp")); })():null,
         fld("Outline",range("stroke",0,14,1)), fld("Hard drop",range("drop",0,14,1)), fld("Outline colour",color("ink")),
         h("div",{class:"f"},"Options",check("upper","ALL CAPS"),check("shadow","Soft shadow"))),
       st.types?h("div",{class:"grid2",style:"margin-top:14px;grid-template-columns:repeat(auto-fill,minmax(260px,1fr))"},[["title","Title cards"],["end","End card"]].map(([k,lab])=>{ const T=st.types[k]; const setT=(f,v)=>{ T[f]=v; save(); refresh(); };
@@ -2470,7 +2598,7 @@ async function cardPSD(s){
     for(const l of st.psd.layers.filter(l=>l.kind==="text")){ const T=psdTextLayout(st,l,psdTextFor(l,text),W,H), fx=textFx(st,l);
       kids.push(psText(l.name+(l.primary?" (edit me)":""),T.lines.join("\n"),l.primary&&st.psdAdj.font?(st.psdFont&&st.psdAdj.font===st.psdFont.name?st.psdFont.ps:st.psdAdj.font.replace(/\s+/g,"")):l.ps,Math.round(T.size),T.color,T.ax,T.base,l.align,(l.primary?st.psdAdj.tracking:l.tracking),fx)); }
   } else {
-    const art=document.createElement("canvas"); art.width=W; art.height=H; { const g=art.getContext("2d"), PL=layoutSuper(text,st,W,H); plateRects(PL,st).forEach(q=>{ g.globalAlpha=q.o; g.fillStyle=q.fill; if(q.rx&&g.roundRect){ g.beginPath(); g.roundRect(q.x,q.y,q.w,q.h,q.rx); g.fill(); } else g.fillRect(q.x,q.y,q.w,q.h); }); }
+    const art=document.createElement("canvas"); art.width=W; art.height=H; drawPlate(art.getContext("2d"),layoutSuper(text,st,W,H),st);
     kids.push({name:"Plate",left:0,top:0,right:W,bottom:H,canvas:art});
     const L=layoutSuper(text,st,W,H), b=L.box, x=L.anchor==="middle"?b.x+b.w/2:b.x+L.padX;
     const fontPS=st.customFont&&st.font===st.customFont.name?(st.customFont.ps||st.customFont.name.replace(/\s+/g,"")):aePostScript(st);
