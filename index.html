@@ -1694,9 +1694,12 @@ function newScript(){
 /* ===================== SUPERS: on-screen text designed in the game's look ===================== */
 const FONT_CHOICES=["Pixelify Sans","Press Start 2P","Silkscreen","Bebas Neue","Anton","Oswald","Barlow Condensed","Archivo Black","Bungee","Rubik Mono One","Orbitron","Audiowide","Russo One","Exo 2","Righteous","Cinzel","Cormorant Garamond","Playfair Display","Creepster","Special Elite","Montserrat","Poppins","Inter"];
 const SINGLE_WEIGHT=new Set(["Press Start 2P","Silkscreen","Bebas Neue","Anton","Archivo Black","Bungee","Rubik Mono One","Audiowide","Russo One","Righteous","Creepster","Special Elite"]);
-const PLATES=["none","bar","box","outline","underline"];
+const PLATES=["none","panel","bar","box","outline","underline"];
+const CORNERS=["square","rounded","pill"], TRIMS=["none","line","side","highlight","caps"];
+/* A "panel" plate is shaped like the game's own UI: corner, border, inner edge and trim are read from its frames. */
+const panelOf=st=>Object.assign({corner:"square",border:1,inner:false,trim:"none",borderColor:""},st.panel||{});
 const POSITIONS=["lower-left","lower-center","center","upper-left","upper-center"];
-const DEFAULT_STYLE={font:"Bebas Neue",weight:700,size:84,upper:true,tracking:0.06,text:"#FFFFFF",plate:"bar",plateColor:"#08071A",plateOpacity:0.85,accent:"#FF9999",position:"lower-left",shadow:true,why:"",types:{title:{position:"center",size:132,plate:"none"},end:{position:"center",size:110,plate:"none"}}};
+const DEFAULT_STYLE={font:"Bebas Neue",weight:700,size:84,upper:true,tracking:0.06,text:"#FFFFFF",plate:"bar",plateColor:"#08071A",plateOpacity:0.85,accent:"#FF9999",position:"lower-left",shadow:true,ink:"#12101F",stroke:0,drop:0,unit:6,why:"",types:{title:{position:"center",size:132,plate:"none"},end:{position:"center",size:110,plate:"none"}}};
 const freshStyle=()=>JSON.parse(JSON.stringify(DEFAULT_STYLE));
 function sty(){ if(!S.style) S.style=freshStyle(); return S.style; }
 /* Title cards and the end card get their own placement, size and plate on top of the shared look. */
@@ -1736,57 +1739,77 @@ const hasSuper=s=>s.superType&&s.superType!=="None"&&String(s.superText||"").tri
 /* Layout in a W×H frame (1920×1080 master). Returns geometry shared by SVG, canvas and After Effects. */
 const MC=document.createElement("canvas").getContext("2d");
 function layoutSuper(text,st,W,H){
-  const k=W/1920, fs=Math.round(st.size*k*(st._sc||1)), fw=fontWeight(st);
+  const k=W/1920, sc=st._sc||1, fs=Math.round(st.size*k*sc), fw=fontWeight(st);
   MC.font=fw+" "+fs+"px \""+st.font+"\", sans-serif";
   const trackPx=st.tracking*fs;
   const lines=wrapLines(text,W*0.78,trackPx);
   const widths=lines.map(l=>MC.measureText(l).width+trackPx*Math.max(0,l.length-1));
   const lh=Math.round(fs*1.08), textW=Math.max(...widths,1), textH=lh*lines.length;
-  const padX=Math.round(fs*0.45), padY=Math.round(fs*0.28), m=Math.round(96*k);
-  const boxW=textW+padX*2, boxH=textH+padY*2;
+  const u=Math.max(1,Math.round((st.unit||6)*k*sc)), sw=(st.stroke||0)*k*sc, dp=(st.drop||0)*k*sc, P=st.plate==="panel"?panelOf(st):null, bw=P?Math.max(0,Math.min(3,Number(P.border)||0))*u:0;
+  const padX=Math.round(fs*0.45+sw+(P?bw+u+(P.corner==="pill"?fs*0.3:0)+(P.trim==="side"?3*u:0):0)), padY=Math.round(fs*0.28+sw+(P?bw+(P.inner?u:0)+(P.trim==="caps"?2*u:0):0)), m=Math.round(96*k);
+  const boxW=textW+padX*2, boxH=textH+padY*2+Math.round(dp);
   let x,y,anchor="start";
   const pos=st.position;
   if(pos.endsWith("center")){ x=(W-boxW)/2; anchor="middle"; } else x=m;
   if(pos.startsWith("lower")) y=H-m-boxH; else if(pos.startsWith("upper")) y=m; else y=(H-boxH)/2;
   x+=(st._dx||0)*k; y+=(st._dy||0)*k;
-  return {fs,fw,lh,lines,widths,textW,textH,padX,padY,box:{x,y,w:boxW,h:boxH},anchor,trackPx,k};
+  return {fs,fw,lh,lines,widths,textW,textH,padX,padY,box:{x:Math.round(x),y:Math.round(y),w:Math.round(boxW),h:Math.round(boxH)},anchor,trackPx,k,u,sw,dp};
   function wrapLines(t,maxW,tp){ const words=t.split(/\s+/); const out=[]; let cur="";
     for(const w of words){ const tryL=cur?cur+" "+w:w; const width=MC.measureText(tryL).width+tp*tryL.length; if(width>maxW&&cur){ out.push(cur); cur=w; } else cur=tryL; }
     if(cur) out.push(cur); return out.slice(0,3); }
 }
+const shade=(hex,f)=>"#"+[16,8,0].map(s=>Math.max(0,Math.min(255,Math.round((parseInt(String(hex).slice(1),16)>>s&255)*f))).toString(16).padStart(2,"0")).join("").toUpperCase();
+const inkOf=st=>st.ink||"#12101F";
+/* The plate as plain rectangles {x,y,w,h,fill,o,rx}, back to front. */
+function plateRects(L,st){
+  const b=L.box, k=L.k, u=L.u, op=st.plateOpacity, R=[], r=(x,y,w,h,fill,o,rx)=>{ if(w>0&&h>0) R.push({x,y,w,h,fill,o:o==null?1:o,rx:rx||0}); };
+  if(st.plate==="bar"){ const t=Math.max(3,Math.round(6*k)); r(b.x,b.y,b.w,b.h,st.plateColor,op); r(b.x,b.y+b.h-t,b.w,t,st.accent); }
+  else if(st.plate==="box") r(b.x,b.y,b.w,b.h,st.plateColor,op,Math.round(8*k));
+  else if(st.plate==="outline"){ const t=Math.max(2,Math.round(5*k)); r(b.x,b.y,b.w,t,st.accent); r(b.x,b.y+b.h-t,b.w,t,st.accent); r(b.x,b.y+t,t,b.h-2*t,st.accent); r(b.x+b.w-t,b.y+t,t,b.h-2*t,st.accent); }
+  else if(st.plate==="underline") r(b.x+L.padX,Math.round(b.y+b.h-L.padY*0.6),L.textW,Math.max(3,Math.round(7*k)),st.accent);
+  else if(st.plate==="panel"){
+    const P=panelOf(st), ink=inkOf(st), body=st.plateColor, bw=Math.max(0,Math.min(3,Number(P.border)||0))*u, rx=P.corner==="pill"?Math.round(b.h/2):P.corner==="rounded"?Math.round(2.5*u):0, sq=!rx;
+    let x=b.x,y=b.y,w=b.w,hh=b.h,rr=rx;
+    if(bw){ r(x,y,w,hh,P.borderColor||ink,1,rr); x+=bw; y+=bw; w-=2*bw; hh-=2*bw; rr=Math.max(0,rr-bw); }
+    if(P.inner){ r(x,y,w,hh,shade(body,0.78),op,rr); x+=u; y+=u; w-=2*u; hh-=2*u; rr=Math.max(0,rr-u); }
+    r(x,y,w,hh,body,op,rr);
+    if(P.trim==="line"&&P.corner!=="pill") r(x+rr,y+hh-u,w-2*rr,u,st.accent);
+    else if(P.trim==="side"&&sq) r(x,y,2*u,hh,st.accent);
+    else if(P.trim==="highlight"&&P.corner!=="pill") r(x+rr,y,w-2*rr,u,shade(body,1.35));
+    else if(P.trim==="caps"&&sq) [b.y-u,b.y+b.h-3*u].forEach(cy=>{ r(b.x-2*u,cy,b.w+4*u,4*u,P.borderColor||ink); r(b.x-u,cy+u,b.w+2*u,u,shade(body,1.3)); r(b.x-u,cy+2*u,b.w+2*u,u,body); });
+  }
+  return R;
+}
 const esc=s=>String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
 /* Editable SVG: plate + live text, named groups (Illustrator layers). */
 function designSVG(text,st,W=1920,H=1080,opts={}){
-  const L=layoutSuper(text,st,W,H), b=L.box;
+  const L=layoutSuper(text,st,W,H), b=L.box, ink=inkOf(st);
   const tx=L.anchor==="middle"?b.x+b.w/2:b.x+L.padX;
   const fontCss=opts.embedFontLink?`<style>@import url('https://fonts.googleapis.com/css2?family=${encodeURIComponent(st.font).replace(/%20/g,"+")}${SINGLE_WEIGHT.has(st.font)?"":":wght@400;700"}&amp;display=swap');</style>`:"";
-  let plate="";
-  const op=st.plateOpacity;
-  if(st.plate==="bar") plate=`<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="${st.plateColor}" fill-opacity="${op}"/><rect x="${b.x}" y="${b.y+b.h-Math.max(3,Math.round(6*L.k))}" width="${b.w}" height="${Math.max(3,Math.round(6*L.k))}" fill="${st.accent}"/>`;
-  else if(st.plate==="box") plate=`<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="${Math.round(8*L.k)}" fill="${st.plateColor}" fill-opacity="${op}"/>`;
-  else if(st.plate==="outline") plate=`<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="none" stroke="${st.accent}" stroke-width="${Math.max(2,Math.round(5*L.k))}"/>`;
-  else if(st.plate==="underline") plate=`<rect x="${b.x+L.padX}" y="${b.y+b.h-L.padY*0.6}" width="${L.textW}" height="${Math.max(3,Math.round(7*L.k))}" fill="${st.accent}"/>`;
+  const plate=plateRects(L,st).map(q=>`<rect x="${q.x}" y="${q.y}" width="${q.w}" height="${q.h}" fill="${q.fill}"${q.o<1?` fill-opacity="${q.o}"`:""}${q.rx?` rx="${q.rx}"`:""}/>`).join("");
   const shadow=st.shadow?`<filter id="sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="${Math.round(3*L.k)}" stdDeviation="${Math.round(4*L.k)}" flood-color="#000" flood-opacity="0.6"/></filter>`:"";
-  const lines=L.lines.map((ln,i)=>`<tspan x="${tx}" y="${b.y+L.padY+L.fs*0.86+i*L.lh}">${esc(ln)}</tspan>`).join("");
+  const spans=dy=>L.lines.map((ln,i)=>`<tspan x="${tx}" y="${b.y+L.padY+L.fs*0.86+i*L.lh+dy}">${esc(ln)}</tspan>`).join("");
+  const attrs=`font-family="${esc(st.font)}, sans-serif" font-weight="${L.fw}" font-size="${L.fs}" letter-spacing="${(st.tracking*L.fs).toFixed(1)}" text-anchor="${L.anchor}"`;
+  const strokeA=L.sw?` stroke="${ink}" stroke-width="${(L.sw*2).toFixed(1)}" stroke-linejoin="${st.pixel?"miter":"round"}" paint-order="stroke"`:"";
+  const drop=L.dp?`<text ${attrs} fill="${ink}"${strokeA}>${spans(L.dp)}</text>`:"";
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${fontCss}<defs>${shadow}</defs>`+
     (opts.background?`<g id="Reference_still" opacity="1"><image href="${opts.background}" x="0" y="0" width="${W}" height="${H}" preserveAspectRatio="xMidYMid slice"/></g>`:"")+
-    `<g id="Plate">${plate}</g><g id="Text"${st.shadow?' filter="url(#sh)"':""}><text font-family="${esc(st.font)}, sans-serif" font-weight="${L.fw}" font-size="${L.fs}" letter-spacing="${(st.tracking*L.fs).toFixed(1)}" fill="${st.text}" text-anchor="${L.anchor}">${lines}</text></g></svg>`;
+    `<g id="Plate">${plate}</g><g id="Text"${st.shadow?' filter="url(#sh)"':""}>${drop}<text ${attrs} fill="${st.text}"${strokeA}>${spans(0)}</text></g></svg>`;
 }
 /* Canvas render (for burned-in stills and PNGs). */
 function designDraw(ctx,text,st,W,H){
-  const L=layoutSuper(text,st,W,H), b=L.box; ctx.save();
-  const op=st.plateOpacity;
-  const hex=(c,a)=>{ const n=parseInt(String(c).slice(1),16); return `rgba(${n>>16&255},${n>>8&255},${n&255},${a})`; };
-  if(st.plate==="bar"){ ctx.fillStyle=hex(st.plateColor,op); ctx.fillRect(b.x,b.y,b.w,b.h); ctx.fillStyle=st.accent; const t=Math.max(3,Math.round(6*L.k)); ctx.fillRect(b.x,b.y+b.h-t,b.w,t); }
-  else if(st.plate==="box"){ ctx.fillStyle=hex(st.plateColor,op); ctx.beginPath(); (ctx.roundRect?ctx.roundRect(b.x,b.y,b.w,b.h,Math.round(8*L.k)):ctx.rect(b.x,b.y,b.w,b.h)); ctx.fill(); }
-  else if(st.plate==="outline"){ ctx.strokeStyle=st.accent; ctx.lineWidth=Math.max(2,Math.round(5*L.k)); ctx.strokeRect(b.x,b.y,b.w,b.h); }
-  else if(st.plate==="underline"){ ctx.fillStyle=st.accent; ctx.fillRect(b.x+L.padX,b.y+b.h-L.padY*0.6,L.textW,Math.max(3,Math.round(7*L.k))); }
-  ctx.font=L.fw+" "+L.fs+"px \""+st.font+"\", sans-serif"; ctx.fillStyle=st.text; ctx.textBaseline="alphabetic";
+  const L=layoutSuper(text,st,W,H), b=L.box, ink=inkOf(st); ctx.save();
+  plateRects(L,st).forEach(q=>{ ctx.globalAlpha=q.o; ctx.fillStyle=q.fill; if(q.rx&&ctx.roundRect){ ctx.beginPath(); ctx.roundRect(q.x,q.y,q.w,q.h,q.rx); ctx.fill(); } else ctx.fillRect(q.x,q.y,q.w,q.h); });
+  ctx.globalAlpha=1;
+  ctx.font=L.fw+" "+L.fs+"px \""+st.font+"\", sans-serif"; ctx.textBaseline="alphabetic";
   if("letterSpacing" in ctx) ctx.letterSpacing=(st.tracking*L.fs).toFixed(1)+"px";
+  ctx.textAlign=L.anchor==="middle"?"center":"left"; ctx.lineJoin=st.pixel?"miter":"round"; ctx.miterLimit=2; ctx.lineWidth=L.sw*2;
+  const tx=L.anchor==="middle"?b.x+b.w/2:b.x+L.padX, yOf=i=>b.y+L.padY+L.fs*0.86+i*L.lh;
+  const pass=(dy,fill)=>L.lines.forEach((ln,i)=>{ if(L.sw){ ctx.strokeStyle=ink; ctx.strokeText(ln,tx,yOf(i)+dy); } ctx.fillStyle=fill; ctx.fillText(ln,tx,yOf(i)+dy); });
   if(st.shadow){ ctx.shadowColor="rgba(0,0,0,.6)"; ctx.shadowBlur=8*L.k; ctx.shadowOffsetY=3*L.k; }
-  ctx.textAlign=L.anchor==="middle"?"center":"left";
-  const tx=L.anchor==="middle"?b.x+b.w/2:b.x+L.padX;
-  L.lines.forEach((ln,i)=>ctx.fillText(ln,tx,b.y+L.padY+L.fs*0.86+i*L.lh));
+  if(L.dp) pass(L.dp,ink);
+  if(L.dp||L.sw){ ctx.shadowColor="transparent"; ctx.shadowBlur=0; ctx.shadowOffsetY=0; }
+  pass(0,st.text);
   ctx.restore();
 }
 function loadImg(src){ return new Promise((res,rej)=>{ const i=new Image(); i.onload=()=>res(i); i.onerror=rej; i.src=src; }); }
@@ -1806,14 +1829,14 @@ function aePostScript(st){ if(st.customFont&&st.font===st.customFont.name&&st.cu
 function designAE(items,st){
   const rgb=c=>{ const n=parseInt(String(c).slice(1),16); return "["+[(n>>16&255)/255,(n>>8&255)/255,(n&255)/255].map(v=>v.toFixed(4)).join(",")+"]"; };
   const comps=items.map(it=>{ const cs=it.st||st, L=layoutSuper(it.text,cs,1920,1080), b=L.box;
-    return `{size:${L.fs},plate:${JSON.stringify(cs.plate)},center:${cs.position.endsWith("center")},name:${JSON.stringify(it.name)},text:${JSON.stringify(L.lines.join("\r"))},still:${JSON.stringify(it.still||"")},bx:${b.x.toFixed(1)},by:${b.y.toFixed(1)},bw:${b.w.toFixed(1)},bh:${b.h.toFixed(1)},tx:${(L.anchor==="middle"?b.x+b.w/2:b.x+L.padX).toFixed(1)},ty:${(b.y+L.padY+L.fs*0.86).toFixed(1)}}`; }).join(",\n  ");
+    return `{size:${L.fs},center:${cs.position.endsWith("center")},stroke:${(L.sw*2).toFixed(1)},drop:${L.dp.toFixed(1)},name:${JSON.stringify(it.name)},text:${JSON.stringify(L.lines.join("\r"))},still:${JSON.stringify(it.still||"")},tx:${(L.anchor==="middle"?b.x+b.w/2:b.x+L.padX).toFixed(1)},ty:${(b.y+L.padY+L.fs*0.86).toFixed(1)},rects:[${plateRects(L,cs).map(q=>`[${q.x.toFixed(1)},${q.y.toFixed(1)},${q.w.toFixed(1)},${q.h.toFixed(1)},${rgb(q.fill)},${Math.round(q.o*100)},${q.rx||0}]`).join(",")}]}`; }).join(",\n  ");
   return `// Tech Script Generator — builds one After Effects comp per on-screen text card.
 // File > Scripts > Run Script File… and pick this file. Keep it in the same folder as the "stills" folder.
-// Font: ${st.font} (${aePostScript(st)}). Install it first (Google Fonts / Adobe Fonts) so the text layer uses it.
+// Font: ${st.font} (${aePostScript(st)}). Install it first (Google Fonts / Adobe Fonts, or the fonts folder in this zip) so the text layer uses it.
 (function(){
 app.beginUndoGroup("Tech Script supers");
 var here=File($.fileName).parent;
-var ST={font:${JSON.stringify(aePostScript(st))},size:${st.size},tracking:${Math.round(st.tracking*1000)},text:${rgb(st.text)},plate:${JSON.stringify(st.plate)},plateColor:${rgb(st.plateColor)},plateOpacity:${Math.round(st.plateOpacity*100)},accent:${rgb(st.accent)},center:${st.position.endsWith("center")},shadow:${!!st.shadow}};
+var ST={font:${JSON.stringify(aePostScript(st))},tracking:${Math.round(st.tracking*1000)},text:${rgb(st.text)},ink:${rgb(inkOf(st))},shadow:${!!st.shadow}};
 var CARDS=[
   ${comps}
 ];
@@ -1822,25 +1845,23 @@ for(var i=0;i<CARDS.length;i++){
   var c=CARDS[i];
   var comp=app.project.items.addComp(c.name,1920,1080,1,5,30); comp.parentFolder=folder;
   if(c.still){ var f=new File(here.fsName+"/"+c.still); if(f.exists){ var foot=app.project.importFile(new ImportOptions(f)); foot.parentFolder=folder; var bg=comp.layers.add(foot); bg.name="Reference still (guide)"; bg.guideLayer=true; var s=Math.max(1920/foot.width,1080/foot.height)*100; bg.property("Scale").setValue([s,s]); } }
-  if(c.plate!=="none"){
-    var sh=comp.layers.addShape(); sh.name="Plate";
-    var g=sh.property("Contents").addProperty("ADBE Vector Group");
-    var r=g.property("Contents").addProperty("ADBE Vector Shape - Rect");
-    var isLine=c.plate==="underline";
-    r.property("Size").setValue(isLine?[c.bw-0,Math.max(4,c.size*0.08)]:[c.bw,c.bh]);
-    r.property("Position").setValue([c.bx+c.bw/2,isLine?c.by+c.bh-c.size*0.12:c.by+c.bh/2]);
-    if(c.plate==="outline"){ var st=g.property("Contents").addProperty("ADBE Vector Graphic - Stroke"); st.property("Color").setValue(ST.accent); st.property("Stroke Width").setValue(5); }
-    else { var fl=g.property("Contents").addProperty("ADBE Vector Graphic - Fill"); fl.property("Color").setValue(isLine?ST.accent:ST.plateColor); fl.property("Opacity").setValue(isLine?100:ST.plateOpacity); }
-    if(c.plate==="bar"){ var g2=sh.property("Contents").addProperty("ADBE Vector Group"); var r2=g2.property("Contents").addProperty("ADBE Vector Shape - Rect"); r2.property("Size").setValue([c.bw,6]); r2.property("Position").setValue([c.bx+c.bw/2,c.by+c.bh-3]); var f2=g2.property("Contents").addProperty("ADBE Vector Graphic - Fill"); f2.property("Color").setValue(ST.accent); }
+  if(c.rects.length){
+    var sh=comp.layers.addShape(); sh.name="Plate"; sh.property("Transform").property("Position").setValue([0,0]); sh.property("Transform").property("Anchor Point").setValue([0,0]);
+    for(var j=c.rects.length-1;j>=0;j--){ var q=c.rects[j]; // first group draws on top
+      var g=sh.property("Contents").addProperty("ADBE Vector Group"); g.name="Plate part "+(j+1);
+      var r=g.property("Contents").addProperty("ADBE Vector Shape - Rect"); r.property("Size").setValue([q[2],q[3]]); r.property("Position").setValue([q[0]+q[2]/2,q[1]+q[3]/2]); if(q[6]) r.property("Roundness").setValue(q[6]);
+      var fl=g.property("Contents").addProperty("ADBE Vector Graphic - Fill"); fl.property("Color").setValue(q[4]); fl.property("Opacity").setValue(q[5]); }
   }
   var t=comp.layers.addText(c.text); t.name="Super text";
   var d=t.property("Source Text").value;
   try{ d.font=ST.font; }catch(e){}
-  d.fontSize=c.size; d.fillColor=ST.text; d.applyFill=true; d.applyStroke=false; d.tracking=ST.tracking;
+  d.fontSize=c.size; d.fillColor=ST.text; d.applyFill=true; d.tracking=ST.tracking;
+  if(c.stroke>0){ d.applyStroke=true; d.strokeColor=ST.ink; d.strokeWidth=c.stroke; d.strokeOverFill=false; } else d.applyStroke=false;
   d.justification=c.center?ParagraphJustification.CENTER_JUSTIFY:ParagraphJustification.LEFT_JUSTIFY;
   t.property("Source Text").setValue(d);
   t.property("Position").setValue([c.tx,c.ty]);
-  if(ST.shadow){ var ds=t.property("Effects").addProperty("ADBE Drop Shadow"); ds.property("Opacity").setValue(150); ds.property("Distance").setValue(3); ds.property("Softness").setValue(8); }
+  if(c.drop>0){ var hd=t.property("Effects").addProperty("ADBE Drop Shadow"); hd.name="Hard drop"; hd.property("Shadow Color").setValue(ST.ink); hd.property("Opacity").setValue(255); hd.property("Direction").setValue(180); hd.property("Distance").setValue(c.drop); hd.property("Softness").setValue(0); }
+  else if(ST.shadow){ var ds=t.property("Effects").addProperty("ADBE Drop Shadow"); ds.property("Opacity").setValue(150); ds.property("Distance").setValue(3); ds.property("Softness").setValue(8); }
 }
 app.endUndoGroup();
 alert("Built "+CARDS.length+" super comps in the 'Tech Script supers' folder.");
@@ -1890,44 +1911,92 @@ after_effects/build_supers.jsx — File > Scripts > Run Script File… in After 
   }catch(e){ msg.textContent=e&&e.code==="declined"?"Download cancelled.":"Couldn't build the files: "+((e&&e.message)||"unknown error"); msg.className="err"; }
   btn.disabled=false;
 }
-async function suggestStyle(btn,msg){
-  btn.disabled=true; msg.textContent="Looking at the game's art and colours…"; msg.className="note";
-  try{
-    const pal=await gamePalette(); let sheets;
-    if(pal){ try{ sheets=await contactSheets(pal.frames); }catch(e){ sheets=undefined; } }
-    const tj=`{"position":"center|upper-center|lower-center","size":120,"plate":"${PLATES.join("|")}"}`;
-    const out=await SAMPLE.json(`Answer with valid JSON only.
-You are a motion designer making the on-screen graphics for a game trailer: lower thirds, title cards and the end card. They must look like they belong to THIS game — its art style, its UI and its mood — not a generic template.
+/* Styles built from the game itself: its font, colours measured from its frames, and plates that echo its UI.
+   The AI reads the art and tunes them; the editor picks one and it becomes the look of every card. */
+function styleOptionsFrom(pal,ai){
+  const hexOk=v=>/^#[0-9a-f]{6}$/i.test(v||""), cols=pal?pal.main.concat(pal.vivid):[];
+  const sat=c=>{ const n=parseInt(c.slice(1),16), r=n>>16&255, g=n>>8&255, b=n&255, mx=Math.max(r,g,b); return mx?(mx-Math.min(r,g,b))/mx:0; };
+  const darkest=cols.slice().sort((a,b)=>hexLum(a)-hexLum(b))[0];
+  const ink=darkest?(hexLum(darkest)<0.03?darkest:shade(darkest,Math.max(0.15,0.03/Math.max(hexLum(darkest),0.03)))):"#12101F";
+  const vivid=hexOk(ai.accent)?ai.accent.toUpperCase():(pal&&pal.vivid[0])||"#FF9999";
+  const ui=ai.uiPanel||{}, panelPick=cols.filter(c=>hexLum(c)>0.02&&hexLum(c)<0.3).sort((a,b)=>sat(b)-sat(a))[0];
+  const fill=hexOk(ui.fill)?ui.fill.toUpperCase():(panelPick||shade(vivid,0.45));
+  const light=hexOk(ai.textColor)&&hexLum(ai.textColor)>0.6?ai.textColor.toUpperCase():"#FFFFFF";
+  const on=bg=>contrast(light,bg)>=4.5?light:(contrast("#FFFFFF",bg)>=contrast(ink,bg)?"#FFFFFF":ink);
+  const px=!!ai.pixelArt, treat=["outline","shadow","plain"].includes(ai.textTreatment)?ai.textTreatment:(px?"outline":"shadow");
+  const ow=typeof ai.outlineWeight==="number"?Math.min(12,Math.max(2,Math.round(ai.outlineWeight))):(px?8:5);
+  const panel={corner:CORNERS.includes(ui.corner)?ui.corner:(px?"square":"rounded"),border:typeof ui.border==="number"?Math.min(3,Math.max(0,Math.round(ui.border))):1,borderColor:hexOk(ui.borderColor)?ui.borderColor.toUpperCase():"",inner:!!ui.inner,trim:TRIMS.includes(ui.trim)?ui.trim:"none"};
+  const base={upper:ai.upper!==false,tracking:typeof ai.tracking==="number"?Math.min(0.2,Math.max(-0.02,ai.tracking)):(px?0.02:0.06),size:typeof ai.size==="number"?Math.min(130,Math.max(56,ai.size)):84,pixel:px,unit:px?8:5,ink,accent:vivid,plateColor:ink,plateOpacity:0.85,stroke:0,drop:0,shadow:false,position:"lower-center",panel};
+  if(FONT_CHOICES.includes(ai.font)) base.font=ai.font;
+  const outline={stroke:ow,drop:px?ow:0,shadow:!px}, textFx=treat==="outline"?outline:treat==="shadow"?{shadow:true}:{};
+  const mk=(name,why,o)=>({name,why,style:Object.assign({},base,o)});
+  const uiSays=String(ai.uiLook||"").trim();
+  return [
+    mk("Game UI panel",uiSays?"Shaped like the game's own UI: "+uiSays:"A panel in the game's own UI colours.",Object.assign({plate:"panel",plateColor:fill,plateOpacity:typeof ui.opacity==="number"?Math.min(1,Math.max(0.5,ui.opacity)):1,text:on(fill)},treat==="outline"?{stroke:Math.max(2,ow-2),drop:px?Math.max(2,ow-2):0}:{})),
+    mk("Text only","The game's lettering on its own, "+(treat==="outline"||px?"outlined in its darkest colour":"with a soft shadow")+". Nothing covers the gameplay.",Object.assign({plate:"none",text:light},treat==="plain"?outline:textFx,treat==="shadow"?{stroke:Math.min(ow,3)}:{})),
+    mk("Accent bar","A dark bar with the game's brightest colour as the accent line.",{plate:"bar",text:on(ink),position:"lower-left",shadow:!px}),
+    mk("Colour block","A solid block of the game's brightest colour.",{plate:"panel",panel:Object.assign({},panel,{border:0,inner:false,trim:"none"}),plateColor:vivid,plateOpacity:1,text:contrast("#FFFFFF",vivid)>=contrast(ink,vivid)?"#FFFFFF":ink,position:"lower-left"})
+  ];
+}
+function applyStyleOption(o){
+  const st=sty(), gameFont=st.customFont&&st.customFont.fromGame?st.customFont.name:"";
+  Object.assign(st,o.style); if(gameFont||(st.customFont&&!o.style.font)) st.font=(st.customFont||{}).name||st.font;
+  st.mode="design"; st.chosen=o.name;
+  const keep=o.style.plate==="panel"?"panel":"none";   // title and end cards follow the chosen style, centred and larger
+  st.types={title:{position:"center",size:Math.round(o.style.size*1.5),plate:keep},end:{position:"center",size:Math.round(o.style.size*1.3),plate:keep}};
+  save(); render();
+}
+let styleBusy=false, styleNote="", styleNoteCls="note";
+async function suggestStyles(){
+  if(styleBusy) return; styleBusy=true; const st=sty(); st.optionsTried=true;
+  const say=(t,cls)=>{ styleNote=t; styleNoteCls=cls||"note"; const el=$("#styleMsg"); if(el){ el.textContent=t; el.className=styleNoteCls; } };
+  say("Reading the game's art and colours…"); render();
+  let ai={}, pal=null, aiErr="";
+  try{ pal=await gamePalette(); }catch(e){}
+  if(SAMPLE){ try{
+    let sheets; if(pal){ try{ sheets=await contactSheets(pal.frames); }catch(e){} }
+    const gameFont=st.customFont&&st.customFont.fromGame?st.customFont.name:"";
+    ai=await SAMPLE.json(`Answer with valid JSON only.
+You are a motion designer preparing the on-screen text graphics (lower thirds, title cards, end card) for a game trailer. They must look like they belong to THIS game.
 
 PROJECT
-${projectText()}
+Game: ${S.project.game||"(not given)"}
+BRIEF:
+${String(S.project.brief||"").slice(0,6000)}
 ${pal?`
-The attached sheet shows frames from the game. Look at the art style (pixel art, hand-drawn, realistic, low-poly…), the shapes and lettering of its HUD and menus, and the mood.
-COLOURS MEASURED FROM THOSE FRAMES — most common: ${pal.main.join(", ")}${pal.vivid.length?"; most vivid: "+pal.vivid.join(", "):""}. Build plateColor and accent from these or close shades of them, so the cards sit inside the game's palette. The text must be clearly readable on the plate.`:`
-No game frames are available yet — work from the brief's description of the art style, setting and tone.`}
+The attached sheet shows frames from the game. Look at the art style, and at the shapes, colours and lettering of its HUD, menus and signs.
+COLOURS MEASURED FROM THOSE FRAMES — most common: ${pal.main.join(", ")}${pal.vivid.length?"; most vivid: "+pal.vivid.join(", "):""}.`:`
+No game frames are available — work from how the brief describes the art, setting and tone.`}
 
-Pick ONE font from this list only, the closest to the game's own lettering: ${FONT_CHOICES.join(", ")}.
-Guide: pixel art → Pixelify Sans, Press Start 2P, Silkscreen. Sci-fi or tech → Orbitron, Audiowide, Exo 2, Russo One. Horror or grim → Creepster, Special Elite. Fantasy or historical → Cinzel, Cormorant Garamond, Playfair Display. Loud action or arcade → Bebas Neue, Anton, Bungee, Archivo Black, Rubik Mono One. Friendly or cosy → Poppins, Righteous, Montserrat.
-Lower thirds sit over gameplay and must not hide the action. Title cards are full-screen statements. The end card holds the title, date and call to action.
-Return ONLY JSON: {"artStyle":"3-6 words","font":"","weight":700,"upper":true,"tracking":0.06,"size":84,"text":"#RRGGBB","plate":"${PLATES.join("|")}","plateColor":"#RRGGBB","plateOpacity":0.85,"accent":"#RRGGBB","position":"${POSITIONS.join("|")}","shadow":true,"titleCard":${tj},"endCard":${tj},"why":"one sentence naming what in the game this look comes from"}`,{images:sheets,modelTier:sheets?"default":"quick",cache:false});
-    const st=sty(), gameFont=st.customFont&&st.customFont.fromGame?st.customFont.name:"";
-    if(gameFont) st.font=gameFont; else if(FONT_CHOICES.includes(out.font)) st.font=out.font;
-    const hexOk=v=>/^#[0-9a-f]{6}$/i.test(v||"");
-    ["text","plateColor","accent"].forEach(k=>{ if(hexOk(out[k])) st[k]=out[k].toUpperCase(); });
-    if(PLATES.includes(out.plate)) st.plate=out.plate; if(POSITIONS.includes(out.position)) st.position=out.position;
-    ["size","tracking","plateOpacity","weight"].forEach(k=>{ if(typeof out[k]==="number"&&isFinite(out[k])) st[k]=out[k]; });
-    st.size=Math.min(160,Math.max(36,st.size)); st.tracking=Math.min(0.3,Math.max(-0.05,st.tracking)); st.plateOpacity=Math.min(1,Math.max(0,st.plateOpacity));
-    if(typeof out.upper==="boolean") st.upper=out.upper; if(typeof out.shadow==="boolean") st.shadow=out.shadow;
-    // Readability is checked here, not left to the model.
-    const solid=(st.plate==="bar"||st.plate==="box")&&st.plateOpacity>=0.5;
-    if(solid&&contrast(st.text,st.plateColor)<4.5) st.text=contrast("#FFFFFF",st.plateColor)>=contrast("#0B0B0F",st.plateColor)?"#FFFFFF":"#0B0B0F";
-    if(!solid){ st.shadow=true; if(hexLum(st.text)<0.35) st.text="#FFFFFF"; }
-    if(solid&&contrast(st.accent,st.plateColor)<1.8&&pal){ const v=pal.vivid.concat(pal.main).find(c=>contrast(c,st.plateColor)>=1.8); if(v) st.accent=v; }
-    const types=freshStyle().types;
-    [["title",out.titleCard],["end",out.endCard]].forEach(([k,o])=>{ if(!o) return; if(POSITIONS.includes(o.position)) types[k].position=o.position; if(PLATES.includes(o.plate)) types[k].plate=o.plate; if(typeof o.size==="number"&&isFinite(o.size)) types[k].size=Math.min(200,Math.max(48,o.size)); });
-    st.types=types; st.mode="design";
-    st.why=[out.artStyle,out.why].filter(Boolean).join(" — ")+(gameFont?" Font: "+gameFont+", from the game folder.":"")+(pal?"":" (from the brief only — add stills for a closer match)"); save(); render();
-  }catch(e){ msg.textContent="Couldn't suggest a look: "+((e&&e.message)||"unknown error"); msg.className="err"; btn.disabled=false; }
+Work it out the way a designer would: study the game's own interface first, then build the text graphics from it.
+- artStyle: 3-6 words. pixelArt: true only if the game is pixel art.
+- uiLook: one short sentence describing what the game's own panels, signs, menus or HUD boxes look like (shape, border, colours).
+- uiPanel: that same look as settings — corner ("square", "rounded" or "pill"), border (thickness 0-3), borderColor, inner (true if panels have a second, darker inner edge or bevel), trim ("none", "line" = accent line along the bottom, "side" = accent block on the left, "highlight" = light line along the top, "caps" = overhanging strips above and below like a wooden sign), fill (the panels' main fill colour${pal?", from the measured colours or a close shade":""}), opacity (0.6-1; lower if the game's UI is see-through).
+- textTreatment: how the game's own on-screen lettering is drawn — "outline" (dark outline around letters), "shadow" (soft drop shadow) or "plain". outlineWeight: 2-12.
+- accent: the game's most recognisable bright colour. textColor: the light colour its UI text uses.
+- ${gameFont?`The game's own font (${gameFont}) will be used; still return the closest match as font.`:"font: the closest to the game's own lettering."} Choose from: ${FONT_CHOICES.join(", ")}. (Pixel art → Pixelify Sans, Press Start 2P, Silkscreen. Sci-fi → Orbitron, Audiowide, Exo 2, Russo One. Horror or grim → Creepster, Special Elite. Fantasy or historical → Cinzel, Cormorant Garamond, Playfair Display. Loud action or arcade → Bebas Neue, Anton, Bungee, Archivo Black. Friendly or cosy → Poppins, Righteous, Montserrat.)
+- upper: true if all caps suits it. tracking: letter spacing, 0 to 0.12. size: 64 to 110.
+- recommended: the style that suits this game best — "Game UI panel" (a plate shaped like the game's UI), "Text only" (lettering with no plate), "Accent bar" (dark bar with an accent line) or "Colour block" (solid bright block). why: one sentence naming what in the game it comes from.
+Return ONLY JSON: {"artStyle":"","pixelArt":false,"uiLook":"","uiPanel":{"corner":"square","border":1,"borderColor":"#RRGGBB","inner":false,"trim":"none","fill":"#RRGGBB","opacity":1},"textTreatment":"outline","outlineWeight":5,"accent":"#RRGGBB","textColor":"#RRGGBB","font":"","upper":true,"tracking":0.04,"size":84,"recommended":"","why":""}`,{images:sheets,modelTier:sheets?"default":"quick",cache:false,timeout:180000});
+  }catch(e){ ai={}; aiErr=(e&&e.message)||"AI error"; } }
+  const opts=styleOptionsFrom(pal,ai||{}), rec=opts.find(o=>o.name.toLowerCase()===String((ai&&ai.recommended)||"").toLowerCase());
+  if(rec){ rec.recommended=true; if(ai.why) rec.why=ai.why; opts.splice(opts.indexOf(rec),1); opts.unshift(rec); }
+  st.options=opts; st.optionsFrom=[ai&&ai.artStyle,pal?"colours measured from "+pal.frames.length+" game frame(s)":"no game frames yet — add stills for the game's real colours"].filter(Boolean).join(" · ");
+  styleBusy=false; say(aiErr?"The AI couldn't read the art ("+aiErr+") — these come from the game's measured colours only.":"",aiErr?"err":"note"); save(); render();
+}
+/* Preview tiles: each option drawn over a game still with a real line of the trailer's text. */
+function styleOptionTiles(sample){
+  const st=sty(), opts=st.options||[]; if(!opts.length) return null;
+  const f=(S.shots.map(s=>s.selected&&s.selected!=="none"?frameById(s.selected):null).find(x=>x&&x.dataUrl))||S.frames.find(x=>x.dataUrl);
+  return h("div",{style:"display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;margin-top:12px"},opts.map(o=>{
+    const on=st.chosen===o.name, cv=h("canvas",{width:640,height:360,style:"width:100%;display:block;border-radius:6px;background:#08071A"});
+    const os=Object.assign({},st,o.style,{_dx:0,_dy:0,_sc:1}); if(st.customFont) os.font=st.customFont.name;
+    (async()=>{ try{ await ensureFont(Object.assign({},os,{mode:"design"})); }catch(e){} const x=cv.getContext("2d");
+      if(f){ try{ const im=await loadImg(f.dataUrl), sc=Math.max(640/im.width,360/im.height); x.drawImage(im,(640-im.width*sc)/2,(360-im.height*sc)/2,im.width*sc,im.height*sc); }catch(e){} }
+      designDraw(x,os.upper?sample.toUpperCase():sample,os,640,360); })();
+    return h("button",{type:"button","aria-pressed":on?"true":"false",onclick:()=>applyStyleOption(o),style:"text-align:left;padding:8px;border-radius:10px;cursor:pointer;background:var(--paper);border:2px solid "+(on?"var(--indigo)":"transparent")+";box-shadow:0 1px 3px rgba(0,0,0,.12);font:inherit;color:inherit"},
+      cv,h("div",{class:"row",style:"margin-top:8px;gap:6px"},h("b",null,o.name),o.recommended?h("span",{class:"chip",style:"background:var(--lav);color:var(--indigo)"},"AI pick"):null,on?h("span",{class:"chip",style:"background:var(--indigo);color:#fff"},"Used on all cards"):null),
+      h("div",{class:"note",style:"margin-top:4px"},o.why)); }));
 }
 /* On-screen text written by the AI for every card slot; the editor picks which lines to take. */
 let copyBusy=false, copyNote="", copyNoteCls="note";
@@ -1973,11 +2042,13 @@ Return ONLY JSON: {"cards":[{"key":"RDA-03","type":"Lower Thirds","text":"","why
 function stepSupers(){
   const st=sty(); ensureFont(st).then(()=>refresh());
   const items=superItems();
+  if(st.ink==null){ st.ink="#12101F"; st.stroke=st.stroke||0; st.drop=st.drop||0; }
+  if(!st.optionsTried&&!styleBusy&&!isPsd(st)&&st.mode!=="psd"&&SAMPLE&&GTOKEN&&(S.frames.length||hasBrief())) setTimeout(suggestStyles,60);
   const set=(k,v)=>{ st[k]=v; save(); refresh(); };
   const fld=(label,el)=>h("label",{class:"f"},label,el);
   const color=(k)=>{ const i=h("input",{type:"color",value:st[k],style:"height:38px;padding:2px"}); i.addEventListener("input",e=>set(k,e.target.value.toUpperCase())); return i; };
   const range=(k,min,max,step)=>{ const i=h("input",{type:"range",min,max,step,value:st[k]}); i.addEventListener("input",e=>set(k,Number(e.target.value))); return i; };
-  const selectOf=(k,opts)=>h("select",{onchange:e=>{ set(k,e.target.value); if(k==="font") ensureFont(st).then(refresh); }},opts.map(o=>h("option",{value:o,selected:st[k]===o},o)));
+  const selectOf=(k,opts)=>h("select",{onchange:e=>{ set(k,e.target.value); if(k==="font") ensureFont(st).then(refresh); if(k==="plate") render(); }},opts.map(o=>h("option",{value:o,selected:st[k]===o},o)));
   const check=(k,label)=>{ const c=h("input",{type:"checkbox",checked:!!st[k]}); c.addEventListener("change",e=>set(k,e.target.checked)); return h("label",{class:"row",style:"font-size:14px"},c,label); };
   const grid=h("div",{style:"display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:14px;margin-top:14px"});
   function refresh(){
@@ -2016,19 +2087,29 @@ function stepSupers(){
     h("div",{class:"row",style:"margin-bottom:12px"},h("div",{role:"tablist",style:"display:inline-flex;background:var(--fill);border-radius:10px;padding:3px;gap:2px"},
       [["design","Simple design"],["psd","PSD template"]].map(([m,lab])=>h("button",{role:"tab","aria-selected":(st.mode||"design")===m?"true":"false",class:"btn small",style:(st.mode||"design")===m?"background:var(--paper);box-shadow:0 1px 3px rgba(0,0,0,.12)":"background:transparent",onclick:()=>{ st.mode=m; save(); render(); }},lab)))),
     isPsd(st)||st.mode==="psd"?psdPanel(refresh):h("div",{class:"panel"},
-      h("div",{class:"row"},h("b",null,"Look"),st.why?h("span",{class:"note"},st.why):null,h("span",{class:"spacer"}),h("button",{class:"btn primary small",disabled:!SAMPLE,onclick:e=>suggestStyle(e.currentTarget,msg)},"Match the game's look"),h("button",{class:"btn small",onclick:()=>{ S.style=freshStyle(); save(); render(); }},"Reset")),
+      h("div",{class:"row"},h("b",null,"Style"),h("span",{class:"note"},st.options&&st.options.length?"Pick one — it's applied to every card.":"Styles are built from the game's font, colours and UI."),h("span",{class:"spacer"}),h("button",{class:"btn primary small",disabled:styleBusy,onclick:()=>suggestStyles()},styleBusy?"Reading the game…":(st.options&&st.options.length?"Suggest again":"Suggest styles from the game")),h("button",{class:"btn small",onclick:()=>{ const cf=st.customFont; S.style=freshStyle(); if(cf){ S.style.customFont=cf; S.style.font=cf.name; } save(); render(); }},"Reset")),
+      h("p",{class:styleNoteCls,id:"styleMsg",style:"margin:6px 0 0"},styleNote),
+      st.optionsFrom?h("p",{class:"note",style:"margin:4px 0 0"},"Based on: "+st.optionsFrom):null,
+      styleOptionTiles(items.length?items[0].s.superText:superTextDemo()),
       msg,
+      h("details",{class:"more",style:"margin-top:12px"},h("summary",null,"Fine-tune the chosen style"),
       h("div",{class:"grid2",style:"margin-top:10px;grid-template-columns:repeat(auto-fill,minmax(180px,1fr))"},
         h("label",{class:"f"},"Font",selectOf("font",st.customFont?[st.customFont.name,...FONT_CHOICES]:FONT_CHOICES),h("button",{class:"btn ghost small",style:"align-self:flex-start;padding:2px 0",onclick:()=>fontUploader(cf=>{ st.customFont=cf; st.font=cf.name; save(); render(); })},"Upload font file"),
           gf()&&gf().fonts&&gf().fonts.length?(()=>{ const sel=h("select",{"aria-label":"Font from the game folder",onchange:async e=>{ const f=gf().fonts.find(x=>x.id===e.target.value); if(!f) return; try{ await loadGameFont(f); gf().fontUsed=st.customFont.name; }catch(err){ alert("Couldn't load that font: "+((err&&err.message)||err)); } render(); }},[h("option",{value:""},"From the game folder…"),...gf().fonts.map(f=>h("option",{value:f.id,selected:!!(st.customFont&&st.customFont.fromGame===f.id)},f.name))]); return sel; })():null), fld("Size",range("size",36,160,2)), fld("Letter spacing",range("tracking",-0.05,0.3,0.01)),
         fld("Text colour",color("text")), fld("Plate",selectOf("plate",PLATES)), fld("Plate colour",color("plateColor")),
         fld("Plate opacity",range("plateOpacity",0,1,0.05)), fld("Accent",color("accent")), fld("Position",selectOf("position",POSITIONS)),
-        h("div",{class:"f"},"Options",check("upper","ALL CAPS"),check("shadow","Drop shadow"))),
+        st.plate==="panel"?(()=>{ const P=st.panel=panelOf(st), setP=(f,v)=>{ P[f]=v; save(); refresh(); }, sel=(f,o)=>h("select",{"aria-label":"Panel "+f,onchange:e=>setP(f,e.target.value)},o.map(v=>h("option",{value:v,selected:P[f]===v},v)));
+          const br=h("input",{type:"range",min:0,max:3,step:1,value:P.border,"aria-label":"Panel border"}); br.addEventListener("input",e=>setP("border",Number(e.target.value)));
+          const inn=h("input",{type:"checkbox",checked:!!P.inner}); inn.addEventListener("change",e=>setP("inner",e.target.checked));
+          return h("div",{class:"f"},"Panel shape",h("div",{class:"row",style:"flex-wrap:nowrap;gap:6px"},sel("corner",CORNERS),sel("trim",TRIMS)),br,h("label",{class:"row",style:"font-size:14px"},inn,"Inner edge")); })():null,
+        fld("Outline",range("stroke",0,14,1)), fld("Hard drop",range("drop",0,14,1)), fld("Outline colour",color("ink")),
+        h("div",{class:"f"},"Options",check("upper","ALL CAPS"),check("shadow","Soft shadow"))),
       st.types?h("div",{class:"grid2",style:"margin-top:14px;grid-template-columns:repeat(auto-fill,minmax(260px,1fr))"},[["title","Title cards"],["end","End card"]].map(([k,lab])=>{ const T=st.types[k]; const setT=(f,v)=>{ T[f]=v; save(); refresh(); };
         const sel=(f,opts)=>h("select",{"aria-label":lab+" "+f,onchange:e=>setT(f,e.target.value)},opts.map(o=>h("option",{value:o,selected:T[f]===o},o)));
         const rg=h("input",{type:"range",min:48,max:200,step:2,value:T.size,"aria-label":lab+" size"}); rg.addEventListener("input",e=>setT("size",Number(e.target.value)));
         return h("div",{class:"f"},lab,h("div",{class:"row",style:"flex-wrap:nowrap;gap:6px"},sel("position",POSITIONS),sel("plate",PLATES)),rg); })):h("div",{class:"row",style:"margin-top:12px"},h("button",{class:"btn small",onclick:()=>{ st.types=freshStyle().types; save(); render(); }},"Give title and end cards their own look")),
-      h("p",{class:"note"},"Lower thirds use the look above. Title cards and the end card share its font and colours, with their own position, plate and size. Draft look — devs see these marked as not final.")),
+      h("p",{class:"note"},"Lower thirds use the style above. Title cards and the end card share its font and colours, with their own position, plate and size.")),
+      h("p",{class:"note"},"Draft look — devs see these marked as not final.")),
     h("div",{class:"panel",style:"margin-top:12px"},h("div",{class:"row"},h("b",null,"On-screen text"),h("span",{class:"note"},copyMode()==="mine"?"You're writing it yourself (set on the Brief step).":copyMode()==="brief"?"Taken from the brief where it gives any (set on the Brief step).":"Type it on each card below, or let the AI write it."),h("span",{class:"spacer"}),h("button",{class:"btn small",disabled:!SAMPLE||copyBusy,onclick:()=>suggestCopy()},copyBusy?"Writing…":copyMode()==="ai"?"Write it with AI":"Ask AI for ideas")),cmsg),
     h("div",{class:"row",style:"margin-top:16px"},h("b",null,items.length+" card(s)"),h("span",{class:"spacer"}),
       h("button",{class:"btn",onclick:e=>downloadAllCardPSDs(e.currentTarget,dmsg)},"Edit all in Photoshop"),
@@ -2372,11 +2453,11 @@ async function cardPSD(s){
     for(const l of st.psd.layers.filter(l=>l.kind==="text")){ const T=psdTextLayout(st,l,psdTextFor(l,text),W,H), fx=textFx(st,l);
       kids.push(psText(l.name+(l.primary?" (edit me)":""),T.lines.join("\n"),l.primary&&st.psdAdj.font?(st.psdFont&&st.psdAdj.font===st.psdFont.name?st.psdFont.ps:st.psdAdj.font.replace(/\s+/g,"")):l.ps,Math.round(T.size),T.color,T.ax,T.base,l.align,(l.primary?st.psdAdj.tracking:l.tracking),fx)); }
   } else {
-    const art=document.createElement("canvas"); art.width=W; art.height=H; designDraw(art.getContext("2d"),text,Object.assign({},st,{text:"rgba(0,0,0,0)",shadow:false}),W,H);
+    const art=document.createElement("canvas"); art.width=W; art.height=H; { const g=art.getContext("2d"), PL=layoutSuper(text,st,W,H); plateRects(PL,st).forEach(q=>{ g.globalAlpha=q.o; g.fillStyle=q.fill; if(q.rx&&g.roundRect){ g.beginPath(); g.roundRect(q.x,q.y,q.w,q.h,q.rx); g.fill(); } else g.fillRect(q.x,q.y,q.w,q.h); }); }
     kids.push({name:"Plate",left:0,top:0,right:W,bottom:H,canvas:art});
     const L=layoutSuper(text,st,W,H), b=L.box, x=L.anchor==="middle"?b.x+b.w/2:b.x+L.padX;
     const fontPS=st.customFont&&st.font===st.customFont.name?(st.customFont.ps||st.customFont.name.replace(/\s+/g,"")):aePostScript(st);
-    kids.push(psText("Super text (edit me)",L.lines.join("\n"),fontPS,L.fs,st.text,x,b.y+L.padY+L.fs*0.86,L.anchor==="middle"?"center":"left",st.tracking,st.shadow?{shadow:{color:"#000000",opacity:.6,distance:3,angle:90,blur:8}}:null));
+    kids.push(psText("Super text (edit me)",L.lines.join("\n"),fontPS,L.fs,st.text,x,b.y+L.padY+L.fs*0.86,L.anchor==="middle"?"center":"left",st.tracking,(L.sw||L.dp||st.shadow)?{stroke:L.sw?{width:Math.round(L.sw),color:inkOf(st)}:null,shadow:L.dp?{color:inkOf(st),opacity:1,distance:Math.round(L.dp),angle:90,blur:0}:st.shadow?{color:"#000000",opacity:.6,distance:3,angle:90,blur:8}:null}:null));
   }
   const comp=document.createElement("canvas"); comp.width=W; comp.height=H; const cx=comp.getContext("2d"); if(still) cx.drawImage(still,0,0); drawCard(cx,Object.assign({},s,{superArt:null}),W,H);
   return new Uint8Array(agPsd.writePsd({width:W,height:H,canvas:comp,children:kids},{invalidateTextLayers:true}));
