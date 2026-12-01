@@ -1692,8 +1692,8 @@ function newScript(){
 
 
 /* ===================== SUPERS: on-screen text designed in the game's look ===================== */
-const FONT_CHOICES=["Pixelify Sans","Press Start 2P","Silkscreen","Bebas Neue","Anton","Oswald","Barlow Condensed","Archivo Black","Bungee","Rubik Mono One","Orbitron","Audiowide","Russo One","Exo 2","Righteous","Cinzel","Cormorant Garamond","Playfair Display","Creepster","Special Elite","Montserrat","Poppins","Inter"];
-const SINGLE_WEIGHT=new Set(["Press Start 2P","Silkscreen","Bebas Neue","Anton","Archivo Black","Bungee","Rubik Mono One","Audiowide","Russo One","Righteous","Creepster","Special Elite"]);
+const FONT_CHOICES=["Pixelify Sans","Press Start 2P","Silkscreen","Bebas Neue","Anton","Oswald","Barlow Condensed","Archivo Black","Bungee","Rubik Mono One","Orbitron","Audiowide","Russo One","Exo 2","Righteous","Cinzel","Cormorant Garamond","Playfair Display","Creepster","Special Elite","Montserrat","Poppins","Inter","VT323","Share Tech Mono","Space Mono","IBM Plex Mono","Courier Prime","Teko","Rajdhani","Black Ops One","Staatliches","Fjalla One","Alfa Slab One","Rye","Metal Mania","Nosifer","Pirata One","MedievalSharp","Fredoka","Baloo 2","Luckiest Guy","Bangers","Permanent Marker"];
+const SINGLE_WEIGHT=new Set(["Press Start 2P","Silkscreen","Bebas Neue","Anton","Archivo Black","Bungee","Rubik Mono One","Audiowide","Russo One","Righteous","Creepster","Special Elite","VT323","Share Tech Mono","Black Ops One","Staatliches","Fjalla One","Alfa Slab One","Rye","Metal Mania","Nosifer","Pirata One","MedievalSharp","Luckiest Guy","Bangers","Permanent Marker"]);
 const PLATES=["none","panel","bar","box","outline","underline"];
 const CORNERS=["square","rounded","pill"], TRIMS=["none","line","side","highlight","caps"];
 /* A "panel" plate is shaped like the game's own UI: corner, border, inner edge and trim are read from its frames. */
@@ -1708,10 +1708,10 @@ const hexLum=hex=>{ const n=parseInt(String(hex).slice(1),16), f=v=>{ v/=255; re
 const contrast=(a,b)=>{ const x=hexLum(a), y=hexLum(b); return (Math.max(x,y)+0.05)/(Math.min(x,y)+0.05); };
 /* Colours measured from the game's own frames, so the cards sit inside its palette. */
 async function gamePalette(){
-  const pick=[], add=f=>{ if(f&&f.dataUrl&&!pick.includes(f)&&pick.length<8) pick.push(f); };
+  const pick=[], add=f=>{ if(f&&f.dataUrl&&!pick.includes(f)&&pick.length<16) pick.push(f); };
   S.shots.forEach(s=>{ if(s.selected&&s.selected!=="none") add(frameById(s.selected)); });
   S.frames.filter(f=>f.t==null).forEach(add);
-  const step=Math.max(1,Math.floor(S.frames.length/8)); for(let i=0;i<S.frames.length;i+=step) add(S.frames[i]);
+  const step=Math.max(1,Math.floor(S.frames.length/16)); for(let i=0;i<S.frames.length;i+=step) add(S.frames[i]);
   if(!pick.length) return null;
   const buckets=new Map(), c=document.createElement("canvas"); c.width=64; c.height=36; const x=c.getContext("2d",{willReadFrequently:true});
   for(const f of pick){ let im; try{ im=await loadImg(f.dataUrl); }catch(e){ continue; } x.drawImage(im,0,0,64,36); const d=x.getImageData(0,0,64,36).data;
@@ -1831,6 +1831,8 @@ async function artFromCrop(srcUrl,x,y,w,h,pixel){
   // Fill = the most common colour in the middle of the art (the game's own text in there is the minority).
   const buckets=new Map(); for(let py=Math.round(H*0.25);py<H*0.75;py++) for(let px=Math.round(W*0.2);px<W*0.8;px++){ const q=at(px,py), k=(q[0]>>4)<<8|(q[1]>>4)<<4|(q[2]>>4), v=buckets.get(k)||[0,0,0,0]; v[0]++; v[1]+=q[0]; v[2]+=q[1]; v[3]+=q[2]; buckets.set(k,v); }
   const top=[...buckets.values()].sort((a,b)=>b[0]-a[0])[0]||[1,20,18,30], fc=[top[1]/top[0],top[2]/top[0],top[3]/top[0]];
+  let near=0, seenN=0; for(let py=Math.round(H*0.25);py<H*0.75;py+=2) for(let px=Math.round(W*0.2);px<W*0.8;px+=2){ seenN++; if(dist(at(px,py),fc)<60) near++; }
+  const solid=seenN?near/seenN:0;
   const fill="#"+fc.map(v=>Math.round(v).toString(16).padStart(2,"0")).join("").toUpperCase();
   // Edge = how far in from each side until the fill colour starts (the border), or the corner's curve, whichever is larger.
   const isFill=(px,py)=>alpha(px,py)>0&&dist(at(px,py),fc)<46;
@@ -1841,7 +1843,7 @@ async function artFromCrop(srcUrl,x,y,w,h,pixel){
   const rad=Math.max(run(W>>1,i=>alpha(i,0)>0),run(W>>1,i=>alpha(W-1-i,0)>0),run(H>>1,i=>alpha(0,i)>0));
   const cap=(v,n)=>Math.max(2,Math.min(Math.floor(n*0.45),v)), m=pixel?1:3;
   const lr=cap(Math.max(bl,br,rad)+m,W), tb=cap(Math.max(bt,bb,Math.min(rad,H))+m,H);
-  return {data:c.toDataURL("image/png"),w:W,h:H,l:lr,r:lr,t:tb,b:tb,pixel:!!pixel,fill,flat:true};
+  return {data:c.toDataURL("image/png"),w:W,h:H,l:lr,r:lr,t:tb,b:tb,pixel:!!pixel,fill,flat:true,solid};
 }
 function artOption(art,why){
   const st=sty(), base=(st.options&&st.options[0]&&st.options[0].style)||st, ink=inkOf(base), px=!!art.pixel;
@@ -2070,48 +2072,90 @@ async function applyStyleOption(o){
   save(); render();
 }
 let styleBusy=false, styleNote="", styleNoteCls="note";
+const FONT_GUIDE="Pixel art → Pixelify Sans, Press Start 2P, Silkscreen, VT323. Retro 3D / PS1-era / terminal → VT323, Share Tech Mono, Space Mono, IBM Plex Mono, Courier Prime. Sci-fi → Orbitron, Audiowide, Exo 2, Russo One, Rajdhani, Teko. Horror or grim → Special Elite, Creepster, Nosifer, Metal Mania, Courier Prime. Military or industrial → Black Ops One, Staatliches, Fjalla One, Teko. Fantasy or historical → Cinzel, Cormorant Garamond, Playfair Display, Pirata One, MedievalSharp. Western → Rye, Alfa Slab One. Loud action or arcade → Bebas Neue, Anton, Bungee, Archivo Black, Bangers. Friendly or cosy → Poppins, Righteous, Montserrat, Fredoka, Baloo 2, Luckiest Guy. Hand-made → Permanent Marker.";
 async function suggestStyles(){
   if(styleBusy) return; styleBusy=true; const st=sty(); st.optionsTried=true;
   const say=(t,cls)=>{ styleNote=t; styleNoteCls=cls||"note"; const el=$("#styleMsg"); if(el){ el.textContent=t; el.className=styleNoteCls; } };
-  say("Reading the game's art and colours…"); render();
-  let ai={}, pal=null, aiErr="", uiFramesKept=[];
+  say("Getting the game's screenshots and trailer frames…"); render();
+  let ai={}, pal=null, aiErr="", survey={}, close=[], note="";
+  // 0. Make sure there is something to look at: scan the linked trailer/footage and screenshots if that hasn't been done yet.
+  try{ if(!S.frames.some(f=>f.dataUrl&&!f.manual)&&(S.sources.some(x=>x.kind==="image")||playable().length)){ say("Going through the trailer and footage for frames…"); await extractFrames(); save(); } }catch(e){}
+  const all=S.frames.filter(f=>f.dataUrl), byId={}; all.forEach(f=>byId[String(f.id).toUpperCase()]=f);
   try{ pal=await gamePalette(); }catch(e){}
-  if(SAMPLE){ try{
-    let sheets, uiFrames=[]; if(pal){ try{ const shots=S.frames.filter(f=>f.dataUrl&&f.t==null), rest=pal.frames.filter(f=>!shots.includes(f)); uiFrames=shots.concat(rest).slice(0,3);
-      sheets=[]; for(const f of uiFrames) sheets.push(await (await fetch(f.dataUrl)).blob()); if(!sheets.length) sheets=undefined; }catch(e){ sheets=undefined; uiFrames=[]; } }
-    const gameFont=st.customFont&&st.customFont.fromGame?st.customFont.name:""; uiFramesKept=uiFrames;
+  const gameFont=st.customFont&&st.customFont.fromGame?st.customFont.name:"";
+  if(SAMPLE&&all.length){ try{
+    // 1. Survey: every frame, on contact sheets — what does this game look like, and which frames show its interface and lettering?
+    const maxSheets=Math.max(1,Math.min(6,(CFG.maxImages||10))), pool=all.length>maxSheets*16?all.filter((_,k)=>k%Math.ceil(all.length/(maxSheets*16))===0).slice(0,maxSheets*16):all;
+    say("Looking through "+pool.length+" frames of the game…");
+    survey=await SAMPLE.json(`Answer with valid JSON only.
+You are a motion designer getting to know a game before designing its trailer's on-screen text. The attached contact sheets show ${pool.length} frames from its screenshots and trailer footage; each tile is labelled with a frame ID (F001…).
+Go through ALL of them and report what you actually see:
+- artStyle: the game's visual identity in 4-8 words (e.g. "PS1-era low-poly horror, grainy and dim"). era: the period or genre look it references, if any. mood: 2-4 words.
+- uiFrames: IDs of frames that show the game's INTERFACE — HUD, menus, dialogue boxes, inventory, prompts, title screen buttons. Only real interface, never scenery. Empty list if none.
+- letteringFrames: IDs of frames that show the game's own LETTERING — its logo or title, signs, subtitles, menu text.
+- bestFrames: 3 IDs that best represent the game's overall look.
+- lettering: one sentence on how the game's own text looks (shape, weight, case, pixelated or smooth, colour).
+Return ONLY JSON: {"artStyle":"","era":"","mood":"","pixelArt":false,"uiFrames":["F001"],"letteringFrames":["F001"],"bestFrames":["F001"],"lettering":""}`,{images:await contactSheets(pool),modelTier:"default",cache:false,timeout:285000});
+    const ids=l=>(Array.isArray(l)?l:[]).map(x=>byId[String(x).toUpperCase().trim()]).filter(Boolean);
+    const uiF=ids(survey.uiFrames).slice(0,3), letF=ids(survey.letteringFrames).filter(f=>!uiF.includes(f)).slice(0,2), bestF=ids(survey.bestFrames).filter(f=>!uiF.includes(f)&&!letF.includes(f));
+    close=uiF.map(f=>({f,why:"interface"})).concat(letF.map(f=>({f,why:"lettering"})),bestF.map(f=>({f,why:"overall look"}))).slice(0,5);
+    if(!close.length) close=(pal?pal.frames:all).slice(0,3).map(f=>({f,why:"overall look"}));
+    // 2. Close look: those frames full-size — read the interface and lettering properly.
+    say("Studying "+close.length+" frame(s) up close"+(uiF.length?" — "+uiF.length+" show the game's interface":"")+"…");
+    const imgs=[]; for(const c of close) imgs.push(await (await fetch(c.f.dataUrl)).blob());
     ai=await SAMPLE.json(`Answer with valid JSON only.
-You are a motion designer preparing the on-screen text graphics (lower thirds, title cards, end card) for a game trailer. They must look like they belong to THIS game.
+You are a motion designer designing the on-screen text graphics (lower thirds, title cards, end card) for a game trailer. They must look like they belong to THIS game.
 
 Game: ${S.project.game||"(not given)"}
-${pal?`
-The attached ${uiFrames.length} image(s) are full frames from the game (image 1${uiFrames.length>1?" to "+uiFrames.length:""}). Look closely at the art style, and at the shapes, colours and lettering of its HUD, menus and signs.
-COLOURS MEASURED FROM THOSE FRAMES — most common: ${pal.main.join(", ")}${pal.vivid.length?"; most vivid: "+pal.vivid.join(", "):""}.`:`
-No game frames are available yet. All you have is this opening of the brief — use only what it says about the art, setting and tone:
-${String(S.project.brief||"").slice(0,700)}`}
+What a first pass over ${pool.length} of its frames found — art: ${survey.artStyle||"?"}${survey.era?" ("+survey.era+")":""}; mood: ${survey.mood||"?"}; lettering: ${survey.lettering||"?"}.
+The attached images are full frames picked from that pass: ${close.map((c,k)=>"image "+(k+1)+" = "+c.f.id+" ("+c.why+")").join("; ")}.
+${pal?"COLOURS MEASURED FROM THE GAME — most common: "+pal.main.join(", ")+(pal.vivid.length?"; most vivid: "+pal.vivid.join(", "):"")+".":""}
 
-Work it out the way a designer would: study the game's own interface first, then build the text graphics from it.
-- artStyle: 3-6 words. pixelArt: true only if the game is pixel art.
-- uiLook: one short sentence describing what the game's own panels, signs, menus or HUD boxes look like (shape, border, colours).
-- uiPanel: that same look as settings — corner ("square", "rounded" or "pill"), border (thickness 0-3), borderColor, inner (true if panels have a second, darker inner edge or bevel), trim ("none", "line" = accent line along the bottom, "side" = accent block on the left, "highlight" = light line along the top, "caps" = overhanging strips above and below like a wooden sign), fill (the panels' main fill colour${pal?", from the measured colours or a close shade":""}), opacity (0.6-1; lower if the game's UI is see-through).
-- textTreatment: how the game's own on-screen lettering is drawn — "outline" (dark outline around letters), "shadow" (soft drop shadow) or "plain". outlineWeight: 2-12.
+Study the game's own interface and lettering in these images, then describe it as settings:
+- artStyle: 4-8 words. pixelArt: true only if the game is pixel art.
+- uiLook: one short sentence on what the game's own panels, boxes, menus or HUD look like (shape, border, colours, see-through or solid). If no interface is visible in any image, say so and design from the art style and mood.
+- uiPanel: that look as settings — corner ("square", "rounded" or "pill"), border (thickness 0-3), borderColor, inner (true if panels have a second inner edge or bevel), trim ("none", "line" = accent line along the bottom, "side" = accent block on the left, "highlight" = light line along the top, "caps" = overhanging strips above and below like a wooden sign), fill (the panels' main fill colour, from the measured colours or a close shade), opacity (0.6-1; lower if the game's UI is see-through).
+- textTreatment: how the game's own lettering is drawn — "outline" (dark outline around letters), "shadow" (soft drop shadow) or "plain". outlineWeight: 2-12.
 - accent: the game's most recognisable bright colour. textColor: the light colour its UI text uses.
-- ${gameFont?`The game's own font (${gameFont}) will be used; still return the closest match as font.`:"font: the closest to the game's own lettering."} Choose from: ${FONT_CHOICES.join(", ")}. (Pixel art → Pixelify Sans, Press Start 2P, Silkscreen. Sci-fi → Orbitron, Audiowide, Exo 2, Russo One. Horror or grim → Creepster, Special Elite. Fantasy or historical → Cinzel, Cormorant Garamond, Playfair Display. Loud action or arcade → Bebas Neue, Anton, Bungee, Archivo Black. Friendly or cosy → Poppins, Righteous, Montserrat.)
+- ${gameFont?`The game's own font (${gameFont}) will be used; still return the closest match as font.`:"font: the one closest to the game's own lettering and era — match what you see, don't default to a generic condensed sans."} Choose from: ${FONT_CHOICES.join(", ")}. (${FONT_GUIDE})
 - upper: true if all caps suits it. tracking: letter spacing, 0 to 0.12. size: 64 to 110.
-- uiBox: point at the single clearest example of the game's OWN panel, sign, button or banner in the images — one flat element that text sits on, ideally empty, not the whole HUD. Give {"image": which image (1, 2 or 3), "box":[left, top, right, bottom]} with each number from 0 to 1000 as a fraction of that image's width and height, drawn tight around the element. Use null if no such element is visible.
-- recommended: the style that suits this game best — "From the game's UI" (the element in uiBox, used as the plate), "Game UI panel" (a plate shaped like the game's UI), "Text only" (lettering with no plate), "Accent bar" (dark bar with an accent line) or "Colour block" (solid bright block). why: one sentence naming what in the game it comes from.
-Return ONLY JSON: {"artStyle":"","pixelArt":false,"uiLook":"","uiPanel":{"corner":"square","border":1,"borderColor":"#RRGGBB","inner":false,"trim":"none","fill":"#RRGGBB","opacity":1},"uiBox":{"image":1,"box":[0,0,0,0]},"textTreatment":"outline","outlineWeight":5,"accent":"#RRGGBB","textColor":"#RRGGBB","font":"","upper":true,"tracking":0.04,"size":84,"recommended":"","why":""}`,{images:sheets,modelTier:sheets?"default":"quick",cache:false,timeout:180000});
-  }catch(e){ ai={}; aiErr=(e&&e.message)||"AI error"; } }
-  const opts=styleOptionsFrom(pal,ai||{}); let fromGame=null;
-  try{ const ub=ai&&ai.uiBox, f=ub&&uiFramesKept[(Number(ub.image)||1)-1], bx=ub&&Array.isArray(ub.box)&&ub.box.length===4?ub.box.map(Number):null;
-    if(f&&bx&&bx.every(isFinite)){ say("Cutting the plate out of the game's UI…"); const u=await hiResFrame(f), im=await loadImg(u), ref=await loadImg(f.dataUrl);
+- uiBox: ONLY if one of the images shows a real interface element — a HUD box, dialogue box, menu button, inventory slot or banner that text sits on — point at the clearest one: {"image": its number, "box":[left, top, right, bottom]}, each from 0 to 1000 as a fraction of that image's width and height, tight around that one element. Walls, floors, ceilings, furniture, sky and other scenery are NOT interface. If no interface element is visible, uiBox must be null.
+- recommended: the style that suits this game best — "From the game's UI" (only if uiBox is a real interface element), "Game UI panel" (a plate shaped like the game's UI), "Text only" (lettering with no plate), "Accent bar" (dark bar with an accent line) or "Colour block" (solid bright block). why: one sentence naming what in the game it comes from.
+Return ONLY JSON: {"artStyle":"","pixelArt":false,"uiLook":"","uiPanel":{"corner":"square","border":1,"borderColor":"#RRGGBB","inner":false,"trim":"none","fill":"#RRGGBB","opacity":1},"uiBox":null,"textTreatment":"outline","outlineWeight":5,"accent":"#RRGGBB","textColor":"#RRGGBB","font":"","upper":true,"tracking":0.04,"size":84,"recommended":"","why":""}`,{images:imgs,modelTier:"default",cache:false,timeout:285000});
+  }catch(e){ aiErr=(e&&e.message)||"AI error"; ai=ai||{}; } }
+  else if(SAMPLE){ try{   // nothing to look at yet: the brief's own words about the art are all there is
+    ai=await SAMPLE.json(`Answer with valid JSON only.
+You are a motion designer designing on-screen text graphics for a game trailer. No game frames are available yet. All you have is this opening of the brief — use only what it says about the art, setting and tone:
+Game: ${S.project.game||"(not given)"}
+${String(S.project.brief||"").slice(0,700)}
+
+Choose font from: ${FONT_CHOICES.join(", ")}. (${FONT_GUIDE})
+Return ONLY JSON: {"artStyle":"","pixelArt":false,"uiLook":"","uiPanel":{"corner":"square","border":1,"inner":false,"trim":"none","fill":"#RRGGBB","opacity":1},"textTreatment":"outline","outlineWeight":5,"accent":"#RRGGBB","textColor":"#RRGGBB","font":"","upper":true,"tracking":0.04,"size":84,"recommended":"","why":""}`,{modelTier:"quick",cache:false,timeout:180000});
+  }catch(e){ aiErr=(e&&e.message)||"AI error"; ai={}; } }
+  ai=ai||{}; if(ai.pixelArt==null&&survey.pixelArt!=null) ai.pixelArt=survey.pixelArt;
+  const opts=styleOptionsFrom(pal,ai); let fromGame=null;
+  try{ const ub=ai.uiBox, c=ub&&close[(Number(ub.image)||1)-1], bx=ub&&Array.isArray(ub.box)&&ub.box.length===4?ub.box.map(Number):null;
+    if(c&&bx&&bx.every(isFinite)){ say("Cutting the plate out of the game's interface…"); const f=c.f, u=await hiResFrame(f), im=await loadImg(u), ref=await loadImg(f.dataUrl);
       const mx=Math.max(...bx), div=mx<=1.5?[1,1]:mx<=1000?[1000,1000]:[ref.width,ref.height];   // fractions, per-mille, or pixels of the image it saw
       const x1=Math.min(bx[0],bx[2])/div[0], x2=Math.max(bx[0],bx[2])/div[0], y1=Math.min(bx[1],bx[3])/div[1], y2=Math.max(bx[1],bx[3])/div[1];
-      if(x2-x1>=0.03&&y2-y1>=0.015&&x2-x1<=0.9&&y2-y1<=0.6&&x2<=1.02&&y2<=1.02){ st.options=opts; const art=await artFromCrop(u,x1*im.width,y1*im.height,(x2-x1)*im.width,(y2-y1)*im.height,!!ai.pixelArt); await ensureArt(art); fromGame=artOption(art,ai.uiLook?"Cut from the game's own UI: "+ai.uiLook:""); opts.unshift(fromGame); } } }catch(e){}
-  const rec=opts.find(o=>o.name.toLowerCase()===String((ai&&ai.recommended)||"").toLowerCase());
+      if(x2-x1>=0.03&&y2-y1>=0.015&&x2-x1<=0.9&&y2-y1<=0.6&&x2<=1.02&&y2<=1.02){ st.options=opts; const art=await artFromCrop(u,x1*im.width,y1*im.height,(x2-x1)*im.width,(y2-y1)*im.height,!!ai.pixelArt);
+        // A real panel has a plain middle. A cut of scenery (wall, floor, ceiling) doesn't — leave it out.
+        if(art.solid>=0.5){ await ensureArt(art); fromGame=artOption(art,ai.uiLook?"Cut from the game's own UI: "+ai.uiLook:""); opts.unshift(fromGame); }
+        else note="The AI pointed at something that isn't a clean interface panel, so no cut-out is offered. Use Pick the plate from a still if the game has one."; } } }catch(e){}
+  if(!fromGame&&!note&&all.length&&!(Array.isArray(survey.uiFrames)&&survey.uiFrames.length)&&!aiErr) note="None of these frames show the game's menus or HUD. Add a screenshot of its interface (menu, dialogue box, HUD) for a closer match.";
+  const rec=opts.find(o=>o.name.toLowerCase()===String(ai.recommended||"").toLowerCase())||(String(ai.recommended||"").toLowerCase()==="from the game's ui"&&!fromGame?opts.find(o=>o.name==="Game UI panel"):null);
   if(rec){ rec.recommended=true; if(ai.why&&rec!==fromGame) rec.why=ai.why; if(!fromGame){ opts.splice(opts.indexOf(rec),1); opts.unshift(rec); } }
-  st.options=opts; st.optionsFrom=[ai&&ai.artStyle,pal?"colours measured from "+pal.frames.length+" game frame(s)":"no game frames yet — link the game folder or add stills for the game's real colours"].filter(Boolean).join(" · ");
-  styleBusy=false; say(aiErr?"The AI couldn't read the art ("+aiErr+") — these come from the game's measured colours only.":"",aiErr?"err":"note"); save(); render();
+  st.options=opts;
+  st.optionsFrom=[ai.artStyle||survey.artStyle,all.length?all.length+" screenshot and trailer frame(s) looked through":"no game frames yet — link the game folder or add stills"].filter(Boolean).join(" · ");
+  st.study={artStyle:ai.artStyle||survey.artStyle||"",mood:survey.mood||"",era:survey.era||"",lettering:survey.lettering||"",uiLook:ai.uiLook||"",font:gameFont||(FONT_CHOICES.includes(ai.font)?ai.font:""),frames:close.map(c=>({id:c.f.id,why:c.why}))};
+  styleBusy=false; say(aiErr?"The AI couldn't finish studying the game ("+aiErr+") — these come from the game's measured colours only.":note,aiErr?"err":"note"); save(); render();
+}
+function studyPanel(){
+  const sd=sty().study; if(!sd||!(sd.artStyle||sd.uiLook||sd.lettering)) return null;
+  const row=(lab,v)=>v?h("div",{style:"margin:2px 0"},h("b",null,lab+": "),v):null;
+  return h("details",{class:"more",style:"margin-top:8px"},h("summary",null,"What the AI saw in the game"),
+    h("div",{style:"font-size:14px;margin-top:8px"},row("Look",[sd.artStyle,sd.era,sd.mood].filter(Boolean).join(" · ")),row("Interface",sd.uiLook),row("Lettering",sd.lettering),row("Font used",sd.font)),
+    sd.frames&&sd.frames.length?h("div",{style:"display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"},sd.frames.map(x=>{ const f=frameById(x.id); return f&&f.dataUrl?h("figure",{style:"margin:0;width:150px"},h("img",{src:f.dataUrl,alt:"Frame "+x.id,style:"width:100%;border-radius:6px;display:block"}),h("figcaption",{class:"note"},"Studied for: "+x.why)):null; })):null);
 }
 /* Preview tiles: each option drawn over a game still with a real line of the trailer's text. */
 function styleOptionTiles(sample){
@@ -2232,6 +2276,7 @@ function stepSupers(){
       h("div",{class:"row"},h("b",null,"Style"),h("span",{class:"note"},st.options&&st.options.length?(st.chosen?"Pick another any time — every card is rebuilt in it.":"Pick a design. Your cards are then built in it with their real text."):"Designs come from the game's look: its font, colours and UI."),h("span",{class:"spacer"}),h("button",{class:"btn primary small",disabled:styleBusy,onclick:()=>suggestStyles()},styleBusy?"Reading the game…":(st.options&&st.options.length?"Suggest again":"Suggest styles from the game")),h("button",{class:"btn small",onclick:pickGameArt,title:"Drag a box around one of the game's own panels on a still"},"Pick the plate from a still"),h("button",{class:"btn small",onclick:()=>{ const cf=st.customFont; S.style=freshStyle(); if(cf){ S.style.customFont=cf; S.style.font=cf.name; } save(); render(); }},"Reset")),
       h("p",{class:styleNoteCls,id:"styleMsg",style:"margin:6px 0 0"},styleNote),
       st.optionsFrom?h("p",{class:"note",style:"margin:4px 0 0"},"Based on: "+st.optionsFrom):null,
+      studyPanel(),
       styleOptionTiles("Lower third text"),
       msg,
       h("details",{class:"more",style:"margin-top:12px"},h("summary",null,"Fine-tune the chosen style"),
