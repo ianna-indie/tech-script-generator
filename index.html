@@ -349,6 +349,13 @@ const driveMCP={
       const j=await (await gfetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,webViewLink",{method:"POST",body:fd})).json();
       return {payload:{id:j.id,viewUrl:j.webViewLink}};
     }
+    if(tool==="update_content"){   // put new contents into a Google Sheet that already exists; its link stays the same
+      const bin=Uint8Array.from(atob(input.base64Content),c=>c.charCodeAt(0));
+      const fd=new FormData(); fd.append("metadata",new Blob([JSON.stringify(input.title?{name:input.title}:{})],{type:"application/json"})); fd.append("file",new Blob([bin],{type:input.contentMimeType}));
+      const j=await (await gfetch("https://www.googleapis.com/upload/drive/v3/files/"+encodeURIComponent(input.fileId)+"?uploadType=multipart&supportsAllDrives=true&fields=id,webViewLink",{method:"PATCH",body:fd})).json();
+      if(!j.id) throw Object.assign(new Error((j.error&&j.error.message)||"Drive didn't accept the update."),{code:"tool_error"});
+      return {payload:{id:j.id,viewUrl:j.webViewLink}};
+    }
     if(tool==="get_meta"){ const j=await (await gfetch(DAPI+"/files/"+input.fileId+"?supportsAllDrives=true&fields=id,name,mimeType,size,parents,webViewLink")).json(); return {payload:mapFile(j)}; }
     throw Object.assign(new Error("Unknown Drive action "+tool),{code:"tool_error"});
   },
@@ -1762,7 +1769,22 @@ async function doDownload(btn,msg){
   catch(e){ msg.textContent=e&&e.code==="declined"?"Download cancelled.":"Couldn't save the file: "+((e&&e.message)||"unknown error"); msg.className="err"; }
   btn.disabled=false;
 }
+/* What the sheet is built from, as a short fingerprint: tells whether the tool has changed since the sheet was last written. */
+function exportSig(){ const t=JSON.stringify([S.project,S.shots.map(s=>[s.cut,s.desc,s.scene,s.shotType,s.superType,s.superText,s.sound,s.soundDesc,s.notes,s.selected,s.status,s.superAdj,!!s.superArt]),S.music,(S.tracks||[]).map(t=>[t.name,t.url,t.mood,t.energy,t.notes,t.hide,t.suggestFor]),S.style&&[S.style.chosen,S.style.font,S.style.plate,S.style.text,S.style.plateColor,S.style.size,S.style.position]]); let x=0; for(let i=0;i<t.length;i++) x=(x*31+t.charCodeAt(i))|0; return t.length+":"+x; }
+const sheetId=()=>S.exportInfo.lastId||(S.exportInfo.lastUrl?driveIdFrom(S.exportInfo.lastUrl):"")||"";
+/* Write the tool's current state into the SAME Google Sheet, so its link keeps working. Edits typed into the sheet itself are replaced. */
+async function doDriveUpdate(btn,msg){
+  const id=sheetId(); if(!id) return;
+  if(!confirm("Replace the contents of the existing Google Sheet with what's in the tool now?\n\nAnything typed directly into the sheet will be lost. Comments on the sheet may be lost too.")) return;
+  btn.disabled=true; msg.textContent="Building the spreadsheet…"; msg.className="note";
+  try{
+    const buf=await buildXlsx(); msg.textContent="Updating the Google Sheet…";
+    const p=await drive("update_content",{fileId:id,title:S.exportInfo.sheetName||defaultName(),base64Content:b64(buf),contentMimeType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+    S.exportInfo.lastId=id; if(p&&p.viewUrl) S.exportInfo.lastUrl=p.viewUrl; S.exportInfo.lastSig=exportSig(); S.exportInfo.lastAt=Date.now(); save(); render();
+  }catch(e){ msg.textContent="Couldn't update the sheet: "+mcpErr(e)+" The sheet may have been deleted, or it isn't yours to edit — create a new one instead."; msg.className="err"; btn.disabled=false; }
+}
 async function doDrive(btn,msg){
+  if(sheetId()&&!confirm("This makes a NEW Google Sheet with a new link. The sheet you already made stays as it is.\n\nTo change the existing sheet, use Update the Google Sheet instead. Make a new one anyway?")) return;
   btn.disabled=true; msg.textContent="Building the spreadsheet…"; msg.className="note";
   try{
     const buf=await buildXlsx();
@@ -1772,7 +1794,7 @@ async function doDrive(btn,msg){
     msg.textContent="Creating the Google Sheet…";
     const p=await drive("create_file",input);
     if(S.exportInfo.folderId&&!parentOk&&p&&p.id){ try{ await drive("update_file",{fileId:p.id,parentId:S.exportInfo.folderId}); }catch(e){ msg.textContent="Sheet created in My Drive, but moving it to "+S.exportInfo.folderName+" failed: "+mcpErr(e); } }
-    S.exportInfo.lastUrl=(p&&p.viewUrl)||""; save(); render();
+    S.exportInfo.lastUrl=(p&&p.viewUrl)||""; S.exportInfo.lastId=(p&&p.id)||""; S.exportInfo.lastSig=exportSig(); S.exportInfo.lastAt=Date.now(); save(); render();
   }catch(e){ msg.textContent=mcpErr(e)+" Nothing was created if this happened before the upload; check Drive before trying again."; msg.className="err"; btn.disabled=false; }
 }
 function stepExport(){
@@ -1795,10 +1817,13 @@ function stepExport(){
         h("tr",null,h("td",null,""),h("td",null,h("b",null,"Video types: "),cuts().map(cutLabel).join(" + "))),
         cuts().map(c=>h("tr",null,h("td",null,""),h("td",null,h("b",null,cutLabel(c)+" shots: "),shotsOf(c).map((s,i)=>pad(i+1)).join(" ")||"none")))),
       h("div",{class:"row",style:"margin-top:16px"},
-        h("button",{class:"btn primary",disabled:!MCP||!S.shots.length,onclick:e=>doDrive(e.currentTarget,gmsg)},"Create Google Sheet"),
+        sheetId()?h("button",{class:"btn primary",disabled:!MCP||!S.shots.length,onclick:e=>doDriveUpdate(e.currentTarget,gmsg)},"Update the Google Sheet"):null,
+        h("button",{class:"btn"+(sheetId()?"":" primary"),disabled:!MCP||!S.shots.length,onclick:e=>doDrive(e.currentTarget,gmsg)},sheetId()?"Create a new Google Sheet":"Create Google Sheet"),
         h("button",{class:"btn",disabled:!DL||!S.shots.length,onclick:e=>doDownload(e.currentTarget,dmsg)},"Download .xlsx")),
       gmsg,dmsg,
-      ei.lastUrl?h("p",{class:"okc"},"Created. ",h("a",{href:ei.lastUrl,target:"_blank",rel:"noopener"},"Open the Google Sheet")):null
+      ei.lastUrl?(()=>{ const stale=!ei.lastSig||ei.lastSig!==exportSig(), when=ei.lastAt?new Date(ei.lastAt).toLocaleString([], {dateStyle:"medium",timeStyle:"short"}):"";
+        return h("div",null,h("p",{class:stale?"err":"okc"},stale?"The tool has changed since the sheet was last written"+(when?" ("+when+")":"")+". The sheet doesn't follow the tool by itself — click Update the Google Sheet. ":"The sheet matches the tool"+(when?" (written "+when+")":"")+". ",h("a",{href:ei.lastUrl,target:"_blank",rel:"noopener"},"Open the Google Sheet")),
+          h("p",{class:"note"},"The sheet is a copy made at the moment you click. Changes in the tool reach it only when you update it, and changes typed into the sheet never come back to the tool.")); })():null
     ),
     shareMessagePanel(),
     h("div",{class:"row",style:"margin-top:24px"},h("button",{class:"btn",onclick:()=>go(6)},"Back"),h("span",{class:"spacer"}),h("button",{class:"btn",onclick:saveProjectFile},"Save project file"),h("button",{class:"btn",onclick:openProjectFile},"Open project file"),h("button",{class:"btn ghost",onclick:newScript},"Start a new tech script"))
